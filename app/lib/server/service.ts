@@ -13,7 +13,7 @@ import type {
 import { planRecovery } from "@/app/lib/advances/policy";
 import { addTrail, advancesOf, noteAdvancePayment, outstandingAdvances } from "@/app/lib/advances/store";
 import { createTransfer, getTransfer, transferIdFor, UPI_ID } from "@/app/lib/cashfree/payouts";
-import { CashfreeError, isLiveCashfree } from "@/app/lib/cashfree/rest";
+import { cashfreeConfigured, CashfreeError, isLiveCashfree } from "@/app/lib/cashfree/rest";
 import { isTestVpa, planTestUpiAssignment } from "@/app/lib/cashfree/test-upi";
 import { parseCsv } from "./csv";
 import { canActOnWorker, getDb, getViewDb, listWorkspaces, logAudit, saveDb, type Db } from "./db";
@@ -404,6 +404,13 @@ export async function submitToCashfree(txIds: string[]) {
 
   if (isLiveCashfree && process.env.ALLOW_LIVE_PAYOUTS !== "true") {
     txs.forEach((t) => fail(t, "Live payouts are disabled (set ALLOW_LIVE_PAYOUTS=true)"));
+    saveDb();
+    return;
+  }
+
+  // Nothing can be sent, so say so now instead of leaving the transfer "unknown". Safe to retry once the keys exist.
+  if (!cashfreeConfigured()) {
+    txs.forEach((t) => fail(t, "Key not set: add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET to send payouts"));
     saveDb();
     return;
   }

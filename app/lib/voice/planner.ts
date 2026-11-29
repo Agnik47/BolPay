@@ -141,7 +141,7 @@ export function languageFor(text: string, modelLanguage: string): string {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Planner models in order of preference. Override with VOICE_PLANNER_MODELS (comma separated). */
-const MODELS = [...new Set((process.env.VOICE_PLANNER_MODELS ?? `${GROQ_MODEL},openai/gpt-oss-20b`).split(",").map((m) => m.trim()).filter(Boolean))];
+const MODELS = [...new Set((process.env.VOICE_PLANNER_MODELS || `${GROQ_MODEL},openai/gpt-oss-20b`).split(",").map((m) => m.trim()).filter(Boolean))];
 let lastModel = MODELS[0];
 /** Plain JSON mode keeps the prompt small; set VOICE_PLANNER_SCHEMA=1 to use strict json_schema instead. */
 const DEFAULT_MODE: "schema" | "json_object" = process.env.VOICE_PLANNER_SCHEMA === "1" ? "schema" : "json_object";

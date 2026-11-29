@@ -1,0 +1,22 @@
+# One command: docker compose up --build   then open http://localhost:3000
+# No keys and no .env file are needed. To use real services, copy .env.example to .env and fill it in.
+services:
+  bolpay:
+    build: .
+    ports:
+      - "3000:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Opens the seeded demo business without a login. Ignored once the Supabase keys are set.
+      DEMO_MODE: ${DEMO_MODE:-true}
+      # Fixed inside the container, whatever .env says.
+      DATA_DIR: /app/data
+      SQLITE_PATH: /app/data/bolpay.sqlite
+    volumes:
+      - bolpay-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  bolpay-data:

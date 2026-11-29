@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { AUTH_NOT_CONFIGURED, supabaseConfigured } from "@/app/lib/auth/mode";
 import { createClient } from "@/app/lib/supabase/server";
 
 export interface AuthState {
@@ -25,6 +26,8 @@ export async function signUpOwner(_prev: AuthState, formData: FormData): Promise
   if (!EMAIL.test(email)) return { ...keep, error: "Enter a valid email address." };
   if (password.length < 8) return { ...keep, error: "Use at least 8 characters for your password." };
   if (password.length > 72) return { ...keep, error: "Passwords can be at most 72 characters." };
+
+  if (!supabaseConfigured) return { ...keep, error: AUTH_NOT_CONFIGURED };
 
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name } } });

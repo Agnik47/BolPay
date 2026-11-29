@@ -3,6 +3,8 @@ import { cache } from "react";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { createClient } from "@/app/lib/supabase/server";
+import { DEMO_BUSINESS_ID } from "@/app/lib/server/db";
+import { demoMode, supabaseConfigured } from "./mode";
 
 export type Role = "owner" | "supervisor" | "worker";
 
@@ -24,8 +26,19 @@ export interface AuthUser {
   displayName: string;
 }
 
+/** Who every visitor is in demo mode (see ./mode.ts). */
+const DEMO_SESSION: SessionContext = {
+  userId: "demo-owner",
+  email: "demo@bolpay.local",
+  displayName: "Demo owner",
+  role: "owner",
+  business: { id: DEMO_BUSINESS_ID, name: "Demo business", onboarded: true, onboardingStep: null },
+  workerRef: null,
+};
+
 export const getAuthUser = cache(async (): Promise<AuthUser | null> => {
   await connection();
+  if (!supabaseConfigured) return demoMode ? DEMO_SESSION : null;
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getClaims();
   const claims = auth?.claims;
@@ -42,6 +55,7 @@ export const getAuthUser = cache(async (): Promise<AuthUser | null> => {
 export const getSession = cache(async (): Promise<SessionContext | null> => {
   // Token checks depend on the clock, so this always runs per request.
   await connection();
+  if (!supabaseConfigured) return demoMode ? DEMO_SESSION : null;
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getClaims();
   const claims = auth?.claims;

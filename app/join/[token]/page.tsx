@@ -5,6 +5,7 @@ import { CAST, Person } from "@/app/components/onboarding/art";
 import { Actions, PillLink, SoftButton, Sub, Title } from "@/app/components/onboarding/kit";
 import { Stage } from "@/app/components/onboarding/Stage";
 import { getAuthUser, getSession, homeFor } from "@/app/lib/auth/dal";
+import { AUTH_NOT_CONFIGURED, supabaseConfigured } from "@/app/lib/auth/mode";
 import { createClient } from "@/app/lib/supabase/server";
 import { signOut } from "@/app/login/actions";
 import { JoinFlow } from "../JoinFlow";
@@ -41,6 +42,14 @@ async function Invite({ params }: { params: Promise<{ token: string }> }) {
         <form action={signOut}>
           <SoftButton type="submit" tone="light" className="mt-2">Sign out</SoftButton>
         </form>
+      </Message>
+    );
+  }
+
+  if (!supabaseConfigured) {
+    return (
+      <Message title="Key not set." accent="not" description={AUTH_NOT_CONFIGURED}>
+        <PillLink href="/login">Sign in</PillLink>
       </Message>
     );
   }

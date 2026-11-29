@@ -370,7 +370,19 @@ Every rules change bumps a version, and each payout stores the version and a sna
 
 ## 10. Run it locally
 
-**Requirements:** Node 20+, and sandbox credentials for Cashfree, Sarvam AI, Groq and Supabase.
+### With Docker (one command, no keys)
+
+```bash
+docker compose up --build    # then open http://localhost:3000
+```
+
+No `.env` file or API key is needed. The app opens on the dashboard in **demo mode**: seeded sample data, signed in as the owner, no login. Features that need a key say so: payouts, sign-in and invites show "Key not set", and voice and Zoho show "not configured". Demo mode has no access control, so don't expose it to a network you don't trust.
+
+To use real services, copy `.env.example` to `.env`, fill in the keys and run the command again. Setting the two Supabase keys turns demo mode off and brings back sign-in. Data is kept in the `bolpay-data` volume; `docker compose down -v` resets it.
+
+### Without Docker
+
+**Requirements:** Node 22.5+, and sandbox credentials for Cashfree, Sarvam AI, Groq and Supabase.
 
 ```bash
 npm install
