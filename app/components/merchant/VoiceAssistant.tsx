@@ -6,6 +6,7 @@ import { useStore, type Snapshot } from "@/app/lib/merchant/store";
 import { playSound } from "@/app/lib/client/sounds";
 import { IconClose, IconMic } from "../icons";
 import { useSpeaker } from "./useSpeaker";
+import { LazyAssistantStage } from "../Lazy";
 import { useViewer } from "./viewer";
 
 type Phase = "idle" | "recording" | "transcribing";
@@ -61,6 +62,8 @@ const HELP: { title: string; ownerOnly?: boolean; items: { say: string; ownerOnl
       { say: "Calculate pay for Bengaluru riders with at least 20 deliveries" },
       { say: "Approve all pending payouts", ownerOnly: true },
       { say: "Reject Ravi's payout", ownerOnly: true },
+      { say: "Approve Ravi's advance", ownerOnly: true },
+      { say: "Reject Ravi's advance", ownerOnly: true },
       { say: "Retry failed payments", ownerOnly: true },
       { say: "Refresh payment status", ownerOnly: true },
     ],
@@ -143,8 +146,9 @@ export function VoiceAssistant() {
   const router = useRouter();
   const store = useStore();
   const speaker = useSpeaker();
-  const { isOwner } = useViewer();
+  const { isOwner, displayName, role } = useViewer();
   const [open, setOpen] = useState(false);
+  const [stage, setStage] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [elapsed, setElapsed] = useState(0);
@@ -179,7 +183,38 @@ export function VoiceAssistant() {
     stream.current?.getTracks().forEach((t) => t.stop());
     stream.current = null;
   };
-  useEffect(() => stopStream, []);
+  // Leaving while recording must not transcribe and run the command afterwards.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      const rec = recorder.current;
+      if (rec) {
+        rec.onstop = null;
+        rec.ondataavailable = null;
+        if (rec.state === "recording") rec.stop();
+      }
+      stopStream();
+    };
+  }, []);
+
+  // Closing the panel cancels a recording in progress: the microphone goes off and nothing is sent.
+  const micSession = useRef(0);
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      micSession.current += 1; // also catches a permission prompt that is still open
+      const rec = recorder.current;
+      if (rec?.state !== "recording") return;
+      rec.onstop = null;
+      rec.ondataavailable = null;
+      rec.stop();
+      stopStream();
+      setPhase("idle");
+      setLevel(0);
+    };
+  }, [open]);
 
   // Restore the conversation after a reload: the pending question or plan lives on the server.
   useEffect(() => {
@@ -189,7 +224,8 @@ export function VoiceAssistant() {
       return;
     }
     let cancelled = false;
-    void fetch(`/api/voice/turn?sessionId=${encodeURIComponent(saved.sessionId)}`)
+    const ctl = new AbortController();
+    void fetch(`/api/voice/turn?sessionId=${encodeURIComponent(saved.sessionId)}`, { signal: ctl.signal })
       .then(async (res) => {
         if (cancelled) return;
         if (res.ok) {
@@ -204,6 +240,7 @@ export function VoiceAssistant() {
       });
     return () => {
       cancelled = true;
+      ctl.abort();
     };
   }, []);
 
@@ -269,8 +306,11 @@ export function VoiceAssistant() {
       setNotice("Recording isn't supported in this browser. Type the command instead.");
       return;
     }
+    const session = micSession.current;
     try {
-      stream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!alive.current || session !== micSession.current) return mic.getTracks().forEach((t) => t.stop()); // closed while the permission prompt was open
+      stream.current = mic;
     } catch {
       setNotice("Microphone access was blocked. Allow it in your browser, or type the command.");
       return;
@@ -286,6 +326,7 @@ export function VoiceAssistant() {
       const body = new FormData();
       body.append("audio", blob, "command.webm");
       const res = await transcribe(body);
+      if (!alive.current) return;
       setPhase("idle");
       if (!res.ok) {
         playSound("error");
@@ -367,12 +408,13 @@ export function VoiceAssistant() {
 
   return (
     <div className="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-3">
+      {stage && <LazyAssistantStage role={role} userName={displayName} onClose={() => setStage(false)} onSnapshot={store.applySnapshot} />}
       {open && (
         <div
           role="dialog"
           aria-label="Voice assistant"
           onKeyDown={(e) => e.key === "Escape" && phase !== "recording" && setOpen(false)}
-          className="flex h-[min(82vh,42rem)] w-[min(calc(100vw-2rem),24rem)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]"
+          className="flex h-[min(82vh,42rem)] w-[min(calc(100vw-2rem),24rem)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)] max-sm:fixed max-sm:inset-0 max-sm:z-50 max-sm:h-dvh max-sm:w-full max-sm:rounded-none max-sm:border-0 max-sm:pb-[env(safe-area-inset-bottom)] max-sm:pt-[env(safe-area-inset-top)]"
         >
           {/* header: who, what state, and the two things you may need at any time */}
           <div className="flex items-start justify-between gap-2 border-b border-slate-200 px-4 py-3">
@@ -384,6 +426,10 @@ export function VoiceAssistant() {
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              <button onClick={() => { setOpen(false); setStage(true); }} className={`flex h-8 items-center gap-1.5 rounded-md bg-teal-700 px-2.5 text-xs font-medium text-white ${FOCUS}`} title="Full-screen voice mode">
+                <IconMic className="size-4" />
+                Voice mode
+              </button>
               <button onClick={() => setShowHelp((h) => !h)} aria-pressed={showHelp} className={`flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium ${FOCUS} ${showHelp ? "bg-teal-700 text-white" : "bg-slate-100 text-slate-700"}`}>
                 <IconHelp className="size-4" />
                 Help
@@ -572,7 +618,7 @@ export function VoiceAssistant() {
         onClick={() => setOpen((o) => !o)}
         aria-label={open ? "Close voice assistant" : "Open voice assistant"}
         aria-expanded={open}
-        className="relative flex size-12 items-center justify-center rounded-full bg-teal-700 text-white shadow-[0_6px_16px_-6px_rgba(15,23,42,0.45)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
+        className={`${open ? "max-sm:hidden" : ""} relative flex size-12 items-center justify-center rounded-full bg-teal-700 text-white shadow-[0_6px_16px_-6px_rgba(15,23,42,0.45)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700`}
       >
         {!open && awaiting && <span className="absolute -right-0.5 -top-0.5 size-3 animate-pulse rounded-full bg-amber-400 ring-2 ring-white" aria-label="Waiting for your reply" />}
         {open ? <IconClose className="size-5" /> : <IconMic className="size-5" />}

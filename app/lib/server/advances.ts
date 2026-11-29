@@ -268,6 +268,27 @@ export function cancelOwnRequest(worker: Worker, id: string) {
   saveDb();
 }
 
+/** Plain facts about one worker's own pay and advances, for the Worker Assistance Agent to answer questions with. */
+export function workerFacts(worker: Worker): string {
+  const db = getDb();
+  const { summary, advances } = workerOverview(worker);
+  const paid = db.transactions.filter((t) => t.workerId === worker.id && t.status === "completed").sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+  const last = paid[0];
+  const lines = [
+    `Name: ${worker.name.split(" ")[0]}. Pay period: ${summary.periodLabel}.`,
+    `Earned so far this period: Rs ${summary.earnedWages}. Advance limit (${summary.policyPercent}%): Rs ${summary.policyLimit}. Already advanced and not yet recovered: Rs ${summary.outstanding}. Can ask for now: Rs ${summary.availableLimit}.`,
+    summary.blocked ? `Why they can't ask right now: ${summary.blocked}` : "They can ask for an advance now.",
+    `UPI ID on file: ${worker.payoutUpi ? "yes" : "no (payments can't be sent until the employer adds one)"}.`,
+    last ? `Last payment received: Rs ${Math.round(last.amount)} (${last.kind === "advance" ? "emergency advance" : `salary for ${last.periodLabel}`}).` : "No payments received yet.",
+  ];
+  for (const [i, a] of advances.slice(0, 3).entries()) {
+    const state = a.status === "approved" ? (a.payment === "completed" ? "paid" : a.payment === "failed" ? "approved but the payment failed; the employer will retry" : "approved, payment on its way") : a.status === "awaiting_approval" ? "waiting for the employer" : a.status === "escalated" ? "sent to the employer to decide" : a.status === "checking" ? "being checked" : a.status === "ineligible" ? "not approved" : a.status;
+    lines.push(`${i === 0 ? "Most recent request" : "Earlier request"}: Rs ${a.amount} for ${a.reasonText}: ${state}.${a.recovered ? ` Rs ${a.recovered} already taken back from salary.` : ""}`);
+  }
+  if (advances.length === 0) lines.push("No advance requests yet.");
+  return lines.join("\n");
+}
+
 /* ---------------------------------- owner ---------------------------------- */
 
 export interface OwnerOverview {

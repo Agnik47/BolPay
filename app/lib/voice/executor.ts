@@ -13,6 +13,12 @@ import {
   syncTransactions,
   updateWorker,
 } from "@/app/lib/server/service";
+import { formatMoney as money } from "@/app/lib/merchant/format";
+import { runFundingAgent } from "@/app/lib/cashfree/mcp/agent";
+import { advancesOf, transactionOf } from "@/app/lib/advances/store";
+import { confirmRequest, ownerDecide } from "@/app/lib/server/advances";
+import { roleMayUse } from "./catalog";
+import { chatReply, explainTopic } from "./knowledge";
 import { answerQuery } from "./queries";
 import { resolveSelector } from "./selectors";
 import type { MoneyPreview, ResolvedStep, Selector } from "./types";
@@ -55,6 +61,14 @@ function targets(step: ResolvedStep): string[] | null {
 export function previewMoney(step: ResolvedStep): MoneyPreview | null {
   if (step.risk !== "money") return null;
   const db = getDb();
+  if (step.action === "approve_advance") {
+    // Pinned to one request: if it was decided or cancelled meanwhile, there is nothing to move.
+    const a = waitingAdvance(step.args.advanceId);
+    if (!a) return { count: 0, totalInr: 0, names: [], skipped: [] };
+    const w = db.workers.find((x) => x.id === a.workerId);
+    const name = w?.name ?? "Unknown";
+    return { count: 1, totalInr: a.amount, names: [name], skipped: w?.payoutUpi ? [] : [name] };
+  }
   const ids = targets(step);
   if (!ids) return { count: 0, totalInr: 0, names: [], skipped: [] };
   const nameOf = (id: string) => db.workers.find((w) => w.id === id)?.name ?? "Unknown";
@@ -79,13 +93,21 @@ export function describePreview(p: MoneyPreview): string {
   return `${count(p.count, "payment")} totalling ${formatMoney(p.totalInr)}: ${who}.${warn}`;
 }
 
+/** The one advance request a step is pinned to, while it still waits for the owner's decision. */
+function waitingAdvance(id: unknown) {
+  return advancesOf(getDb()).find((x) => x.id === id && (x.status === "awaiting_approval" || x.status === "escalated"));
+}
+
 const failMessage = (e: unknown) => (e instanceof ServiceError ? e.message : "Something went wrong");
 
-async function runStep(step: ResolvedStep, dryRun: boolean, role: VoiceRole = "owner"): Promise<StepOutcome & { navigate?: string }> {
+async function runStep(step: ResolvedStep, dryRun: boolean, ctx: VoiceCtx): Promise<StepOutcome & { navigate?: string }> {
+  const role = ctx.role;
   const db = getDb();
   const a = step.args;
   const date = (a.date as string | null) ?? getToday();
-  const ids = step.action === "add_worker" || step.action === "set_rule" || step.action === "set_tier" || step.action === "remove_tier" || step.action === "navigate" || step.action === "sync_status" ? [] : targets(step);
+  const NO_TARGETS = ["add_worker", "set_rule", "set_tier", "remove_tier", "navigate", "sync_status", "chat", "explain", "request_advance", "check_funding", "approve_advance", "reject_advance"];
+  // A worker's questions are always about themselves, so they never resolve other people.
+  const ids = NO_TARGETS.includes(step.action) || ctx.role === "worker" ? [] : targets(step);
   if (ids === null) return { ok: false, message: "I couldn't work out which workers you meant." };
   const nameOf = (id: string) => db.workers.find((w) => w.id === id)?.name ?? "Unknown";
   const dateWord = date === getToday() ? "today" : date;
@@ -138,6 +160,26 @@ async function runStep(step: ResolvedStep, dryRun: boolean, role: VoiceRole = "o
         ok: true,
         message: `Approved ${count(pending.length, "payout")} (${formatMoney(pending.reduce((s, p) => s + p.amount, 0))}) and sent them to Cashfree.${failedNow.length ? ` ${count(failedNow.length, "payment")} failed straight away: ${failedNow.map((t) => nameOf(t.workerId)).join(", ")}.` : ""}`,
       };
+    }
+
+    case "approve_advance":
+    case "reject_advance": {
+      const a = waitingAdvance(step.args.advanceId);
+      if (!a) return { ok: true, skipped: true, message: "That advance request is no longer waiting, so nothing was changed." };
+      const name = nameOf(a.workerId);
+      const approving = step.action === "approve_advance";
+      const amount = a.amount;
+      if (dryRun) return { ok: true, message: `Would have ${approving ? `approved ${money(amount)} for` : "rejected the request of"} ${name}.` };
+      // The same function the Emergency advances page buttons call: it re-checks eligibility and pays through Cashfree.
+      try {
+        await ownerDecide(a.id, approving ? "approve" : "reject", `${approving ? "Approved" : "Rejected"} by voice${ctx.name ? ` (${ctx.name})` : ""}`);
+      } catch (e) {
+        return { ok: false, message: failMessage(e) };
+      }
+      if (!approving) return { ok: true, message: `Rejected ${name}'s advance request. Nothing was sent.` };
+      const tx = transactionOf(getDb(), a);
+      if (tx?.status === "failed") return { ok: false, message: `Approved, but the payment to ${name} failed: ${tx.failureReason ?? "see the Emergency advances page."}` };
+      return { ok: true, message: tx?.status === "completed" ? `${money(amount)} was paid to ${name}.` : `Sent ${money(amount)} for ${name} to Cashfree. It counts as paid only when Cashfree confirms it.` };
     }
 
     case "retry_failed": {
@@ -218,7 +260,39 @@ async function runStep(step: ResolvedStep, dryRun: boolean, role: VoiceRole = "o
     }
 
     case "query":
-      return { ok: true, message: answerQuery(a.query as string, { workerIds: a.workers ? ids : null, date, n: (a.n as number | null) ?? null, role }) };
+      return { ok: true, message: answerQuery(a.query as string, { workerIds: a.workers ? ids : null, date, n: (a.n as number | null) ?? null, role, who: ctx }) };
+
+    case "chat":
+      return { ok: true, message: chatReply(a.kind as string, ctx, (a.period as string | null) ?? null) };
+
+    case "explain":
+      return { ok: true, message: explainTopic(a.topic as string, ctx) };
+
+    case "request_advance": {
+      if (!ctx.workerId) return { ok: false, message: "Your login isn't linked to a worker profile, so I can't send a request." };
+      const amount = Number(a.amount);
+      if (dryRun) return { ok: true, message: `Dry run: an advance request for ${money(amount)} would be sent to your employer.` };
+      const worker = db.workers.find((w) => w.id === ctx.workerId);
+      if (!worker) return { ok: false, message: "I couldn't find your worker record." };
+      // The same pipeline the Emergency advance card uses: eligibility, the Manager Agent, then payment if approved.
+      // The draft can be confirmed only once, so a repeated confirmation never makes a second request.
+      try {
+        const saved = await confirmRequest(worker, String(a.draftId ?? ""));
+        return { ok: saved.advance.status !== "ineligible", message: saved.messageEnglish };
+      } catch (e) {
+        return { ok: false, message: failMessage(e) };
+      }
+    }
+
+    case "check_funding": {
+      if (dryRun) return { ok: true, message: "Would ask the Cashfree funding agent whether payroll is covered." };
+      try {
+        const r = await runFundingAgent("Can we cover this period's payroll with our Cashfree settlements? When does the next settlement arrive?", ctx.name || "owner");
+        return { ok: true, message: r.answer };
+      } catch (e) {
+        return { ok: false, message: e instanceof Error ? e.message : "The funding check failed." };
+      }
+    }
 
     case "navigate": {
       const path = PAGE_PATH[a.page as string];
@@ -228,13 +302,24 @@ async function runStep(step: ResolvedStep, dryRun: boolean, role: VoiceRole = "o
   return { ok: false, message: "That action isn't supported." };
 }
 
-export type VoiceRole = "owner" | "supervisor";
+export type VoiceRole = "owner" | "supervisor" | "worker";
+
+/** Who is talking, from the verified server session (never from the browser or the model). */
+export interface VoiceCtx {
+  role: VoiceRole;
+  name: string;
+  workerId: string | null;
+  /** For the decision record and audit log. */
+  userId?: string;
+}
 
 /** Supervisors record the day's work and prepare payouts; everything else is owner-only. */
-const SUPERVISOR_ACTIONS = new Set(["mark_attendance", "record_overtime", "record_units", "prepare_payouts", "query", "navigate"]);
+const SUPERVISOR_ACTIONS = new Set(["mark_attendance", "record_overtime", "record_units", "prepare_payouts", "query", "navigate", "chat", "explain"]);
 
+/** The catalog says which roles an action exists for; supervisors are narrowed further to their own actions. */
 export function allowedFor(role: VoiceRole, step: ResolvedStep) {
-  return role === "owner" || SUPERVISOR_ACTIONS.has(step.action);
+  if (!roleMayUse(role, step.action)) return false;
+  return role === "supervisor" ? SUPERVISOR_ACTIONS.has(step.action) : true;
 }
 
 /**
@@ -242,13 +327,14 @@ export function allowedFor(role: VoiceRole, step: ResolvedStep) {
  * money step whose exact figures the manager hasn't confirmed (or whose figures changed since).
  * With dryRun nothing is written and Cashfree is never called.
  */
-export async function runPlan(steps: ResolvedStep[], cursor: number, dryRun: boolean, role: VoiceRole = "supervisor"): Promise<RunResult> {
+export async function runPlan(steps: ResolvedStep[], cursor: number, dryRun: boolean, ctx: VoiceCtx = { role: "supervisor", name: "", workerId: null }): Promise<RunResult> {
+  const role = ctx.role;
   const outcomes: Record<number, StepOutcome> = {};
   let navigate: string | undefined;
   for (let i = cursor; i < steps.length; i++) {
     const step = steps[i];
     if (!allowedFor(role, step)) {
-      outcomes[i] = { ok: false, message: "Only the owner can do that. Ask the owner to approve it." };
+      outcomes[i] = { ok: false, message: role === "worker" ? "That's not something I can do for you. Your employer handles it." : "Only the owner can do that. Ask the owner to approve it." };
       return { outcomes, cursor: i + 1, navigate };
     }
     if (step.risk === "money" && dryRun && steps.slice(0, i).some((x) => x.risk !== "read")) {
@@ -264,7 +350,7 @@ export async function runPlan(steps: ResolvedStep[], cursor: number, dryRun: boo
       }
       if (live && (!step.expect || !samePreview(step.expect, live))) return { outcomes, cursor: i, checkpoint: { stepIndex: i, preview: live }, navigate };
     }
-    const out = await runStep(step, dryRun, role);
+    const out = await runStep(step, dryRun, ctx);
     outcomes[i] = { ok: out.ok, skipped: out.skipped, message: out.message };
     if (out.navigate) navigate = out.navigate;
     if (!out.ok) return { outcomes, cursor: i + 1, navigate };

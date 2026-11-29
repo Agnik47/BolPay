@@ -109,3 +109,14 @@ export async function respondWorker(fn: (ctx: { session: SessionContext; worker:
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }
+
+const buckets = () => ((globalThis as unknown as { __rate?: Map<string, number[]> }).__rate ??= new Map());
+
+/** In-memory sliding-window limit per key (single process, like the rest of the data layer). Throws a 429. */
+export function rateLimit(key: string, max: number, windowMs: number) {
+  const now = Date.now();
+  const hits = (buckets().get(key) ?? []).filter((t: number) => now - t < windowMs);
+  if (hits.length >= max) throw new ServiceError("Too many requests. Please wait a few minutes and try again.", 429);
+  hits.push(now);
+  buckets().set(key, hits);
+}

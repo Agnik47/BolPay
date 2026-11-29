@@ -1,12 +1,13 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { formatDateTime, formatMoney } from "@/app/lib/merchant/format";
 import { useStore, type Snapshot } from "@/app/lib/merchant/store";
 import type { OwnerOverview } from "@/app/lib/server/advances";
 import type { OwnerAdvanceView } from "@/app/lib/advances/types";
 import { AdvanceBadge, CalcTable, CashfreeProof, Trail } from "../../advances/shared";
 import { useToast } from "../../feedback/Toaster";
+import { Pager, usePaged } from "../../Pager";
 import { Avatar, Badge, Button, Card, EmptyState, Field, fieldClass, Notice, PageHeader, Stat, Stats, Switch, td, th, thRight } from "../ui";
 
 type Reply = { state?: Snapshot; overview?: OwnerOverview; error?: string };
@@ -28,6 +29,9 @@ const addDays = (day: string, n: number) => {
 
 const URGENCY_TONE = { high: "red", medium: "amber", low: "slate" } as const;
 const POLL_MS = 5000;
+
+const isWaiting = (a: OwnerAdvanceView) => a.status === "awaiting_approval" || a.status === "escalated";
+const NONE: OwnerAdvanceView[] = [];
 
 export function AdvancesView() {
   const { applySnapshot } = useStore();
@@ -63,13 +67,15 @@ export function AdvancesView() {
     return () => clearInterval(id);
   }, [take, inFlight, waitingCount]);
 
+  const history = useMemo(() => ov?.advances.filter((a) => !isWaiting(a)) ?? NONE, [ov]);
+  const paged = usePaged(history);
+
   if (!ov) return <>{error ? <Notice tone="error">{error}</Notice> : <p className="py-10 text-center text-sm text-slate-500">Loading…</p>}</>;
 
   const cfg = ov.config;
   const d = cfg.delegation && !cfg.delegation.revokedAt ? cfg.delegation : null;
   const delegationLive = d && ov.today <= d.expiresOn;
-  const waiting = ov.advances.filter((a) => a.status === "awaiting_approval" || a.status === "escalated");
-  const history = ov.advances.filter((a) => !waiting.includes(a));
+  const waiting = ov.advances.filter(isWaiting);
   const paid = ov.advances.filter((a) => a.status === "approved" && a.payment === "completed").reduce((s, a) => s + a.amount, 0);
   const formValues = form ?? { max: String(d?.maxPerRequest ?? 3000), daily: String(d?.dailyLimit ?? 10000), expires: d?.expiresOn ?? addDays(ov.today, 7) };
 
@@ -257,7 +263,7 @@ export function AdvancesView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {history.map((a) => (
+                {paged.rows.map((a) => (
                   <Fragment key={a.id}>
                     <tr>
                       <td className={td}>{a.workerName}</td>
@@ -288,6 +294,7 @@ export function AdvancesView() {
             </table>
           </div>
         )}
+        <Pager {...paged} label="advance requests" />
       </Card>
     </>
   );

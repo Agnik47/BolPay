@@ -25,3 +25,11 @@ export async function resolve(specifier, context, nextResolve) {
   }
   return nextResolve(specifier, context);
 }
+
+/** JSON imports without an import attribute (the bundler allows them; Node does not). */
+export async function load(url, context, nextLoad) {
+  if (url.startsWith("file:") && url.endsWith(".json")) {
+    return { format: "module", shortCircuit: true, source: `export default ${fs.readFileSync(fileURLToPath(url), "utf8")}` };
+  }
+  return nextLoad(url, context);
+}

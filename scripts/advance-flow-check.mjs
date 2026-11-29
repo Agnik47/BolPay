@@ -17,6 +17,8 @@ process.env.GROQ_API_KEY = "test-groq";
 
 const cf = { transfers: new Map(), posts: [], beneficiaries: [], nextStatus: "SUCCESS", n: 0 };
 const groqCalls = [];
+/** What the fake voice planner answers next. */
+let voicePlan = {};
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -50,7 +52,14 @@ globalThis.fetch = async (url, init = {}) => {
     const last = messages.at(-1).content;
     groqCalls.push(system.slice(0, 40));
     let content;
-    if (system.includes("Translate the user's message into")) {
+    if (system.includes("You are BolPay's assistant for one worker")) {
+      const can = system.match(/Can ask for now: Rs (\d+)/);
+      content = `You can ask for up to Rs ${can ? can[1] : "?"} right now.`;
+    } else if (system.startsWith("You are the planner for BolPay") || system.startsWith("You are the planner")) {
+      content = JSON.stringify({ language: "en", answersPending: null, notUnderstood: null, steps: [], ...voicePlan });
+    } else if (system.includes("You are BolPay's voice assistant")) {
+      content = "general reply";
+    } else if (system.includes("Translate the user's message into")) {
       content = `[translated] ${last}`;
     } else {
       // The Worker Assistance Agent prompt: stand in for the model with a few simple readings.
@@ -83,6 +92,7 @@ const svc = await import("@/app/lib/server/service");
 const adv = await import("@/app/lib/server/advances");
 const agent1 = await import("@/app/lib/agents/worker-agent");
 const store = await import("@/app/lib/advances/store");
+const voice = await import("@/app/lib/voice/session");
 const { ServiceError } = svc;
 
 /* --------------------------------- harness --------------------------------- */
@@ -559,6 +569,25 @@ await test("old database files without advance fields keep working", async () =>
 });
 
 
+/* ------------------------- worker questions (Agent 1) ------------------------- */
+
+await test("Agent 1 answers a worker's question about their own limit from their records, and records nothing", async () => {
+  const facts = adv.workerFacts(worker("w1"));
+  assert.match(facts, /Can ask for now: Rs \d+/);
+  const turn = await agent1.takeTurn("w1", "hello", undefined, facts);
+  assert.equal(turn.kind, "not_advance");
+  assert.match(turn.messageEnglish, new RegExp(`up to Rs ${available("w1")}`));
+  assert.equal(advances().length, 0);
+});
+
+await test("worker facts hold only that worker's own data", async () => {
+  await ask("w2", "I need 500 rupees for a hospital bill");
+  const facts = adv.workerFacts(worker("w1"));
+  assert.ok(!facts.includes(worker("w2").name.split(" ")[0]));
+  assert.match(facts, /No advance requests yet/);
+  assert.ok(!facts.includes(worker("w1").payoutUpi), "the UPI ID itself is never included");
+});
+
 /* --------------------------- emergency guardrail --------------------------- */
 
 await test("guardrail: a birthday party is refused before any read-back, nothing is recorded", async () => {
@@ -752,6 +781,107 @@ await test("on Relay: a callback body can't choose the amount or the payee", asy
   }
 });
 
+/* ============================ voice assistant ============================ */
+
+const ownerCtx = { role: "owner", name: "Asha (Owner)", workerId: null, userId: "u-owner" };
+const workerCtx = (id) => ({ role: "worker", name: worker(id).name, workerId: id, userId: `u-${id}` });
+const say = (ctx, text, plan = {}, sessionId) => {
+  voicePlan = plan;
+  return voice.handleTurn({ sessionId, text, ctx, userId: ctx.userId });
+};
+const press = (ctx, sessionId, action = "confirm") => voice.handleTurn({ sessionId, action, ctx, userId: ctx.userId });
+const request = (args) => ({ steps: [{ action: "request_advance", args }] });
+const decide = (action, name, extra = {}) => ({ steps: [{ action, args: { workers: { scope: "names", names: [name] }, ...extra } }] });
+
+await test("voice: a worker's request waits for confirmation, then goes through the agents exactly once", async () => {
+  const ctx = workerCtx("w1");
+  const amount = Math.min(500, available("w1"));
+  const v = await say(ctx, `I had an accident and need ${amount} rupees for my bike`, request({ amount, reason: "vehicle_repair", urgency: "urgent" }));
+  assert.equal(v.outcome, "planned", v.speech);
+  assert.equal(advances().length, 0, "nothing is saved before confirmation");
+  const [first, second] = await Promise.all([press(ctx, v.sessionId), press(ctx, v.sessionId)]);
+  assert.equal(advances().length, 1, "confirming twice makes one request");
+  assert.equal(advances()[0].status, "awaiting_approval");
+  assert.equal(advances()[0].amount, amount);
+  assert.equal(advances()[0].workerId, "w1");
+  assert.equal(cf.posts.length, 0);
+  assert.ok([first, second].some((x) => /sent to your employer/.test(x.speech)), first.speech);
+  const again = await say(ctx, "what about my advance", { steps: [{ action: "query", args: { query: "my_advance" } }] }, v.sessionId);
+  assert.match(again.speech, /waiting for your employer/);
+});
+
+await test("voice: an ineligible or non-emergency request is refused before anything is saved", async () => {
+  const ctx = workerCtx("w1");
+  const tooMuch = await say(ctx, "I need 9999 rupees for the hospital", request({ amount: 9999, reason: "medical" }));
+  assert.equal(tooMuch.outcome, "rejected");
+  const party = await say(ctx, "emergency, I need 200 rupees for my birthday party", request({ amount: 200, reason: "medical" }));
+  assert.equal(party.outcome, "rejected");
+  assert.match(party.speech, /urgent needs/);
+  const misheard = await say(ctx, "I need 200 rupees for medicine", request({ amount: 2000, reason: "medical" }));
+  assert.equal(misheard.outcome, "clarified", "an amount that was not said is never used");
+  assert.equal(advances().length, 0);
+});
+
+await test("voice: the owner approves one waiting advance; it is confirmed first and paid once from server records", async () => {
+  const amount = Math.min(500, available("w1"));
+  const r = await ask("w1", `I need ${amount} rupees`);
+  const name = worker("w1").name;
+  const v = await say(ownerCtx, `approve ${name}'s advance`, decide("approve_advance", name));
+  assert.equal(v.awaiting, "confirm", v.speech);
+  assert.equal(cf.posts.length, 0);
+  await Promise.all([press(ownerCtx, v.sessionId), press(ownerCtx, v.sessionId)]);
+  assert.equal(byId(r.advance.id).approval.by, "owner");
+  assert.equal(cf.posts.length, 1, "one transfer");
+  assert.equal(cf.posts[0].transfer_amount, amount);
+  const none = await say(ownerCtx, `approve ${name}'s advance`, decide("approve_advance", name));
+  assert.equal(none.outcome, "rejected");
+});
+
+await test("voice: a different amount, a supervisor or a worker can't get an advance approved", async () => {
+  const amount = Math.min(500, available("w1"));
+  const r = await ask("w1", `I need ${amount} rupees`);
+  const name = worker("w1").name;
+  const other = await say(ownerCtx, `approve ${name}'s advance for ${amount - 100}`, decide("approve_advance", name, { amount: amount - 100 }));
+  assert.equal(other.outcome, "rejected");
+  for (const ctx of [{ ...ownerCtx, role: "supervisor", userId: "u-sup" }, workerCtx("w1")]) {
+    const v = await say(ctx, `approve ${name}'s advance`, decide("approve_advance", name));
+    assert.equal(v.outcome, "rejected", `${ctx.role}: ${v.speech}`);
+  }
+  assert.equal(byId(r.advance.id).status, "awaiting_approval");
+  assert.equal(cf.posts.length, 0);
+});
+
+await test("voice: the owner can reject, and an advance is never taken for a payroll payout", async () => {
+  const r = await ask("w1", `I need ${Math.min(500, available("w1"))} rupees`);
+  const name = worker("w1").name;
+  const mixed = await say(ownerCtx, `approve ${name}'s advance`, decide("approve_payouts", name));
+  assert.equal(mixed.outcome, "rejected");
+  const v = await say(ownerCtx, `reject ${name}'s advance`, decide("reject_advance", name));
+  await press(ownerCtx, v.sessionId);
+  assert.equal(byId(r.advance.id).status, "rejected");
+  assert.equal(cf.posts.length, 0);
+});
+
+await test("voice: the general answer (company figures) is for staff only, and refusals stay refusals", async () => {
+  assert.equal((await say(ownerCtx, "that went well")).speech, "general reply");
+  const w = await say(workerCtx("w1"), "how much is everyone paid");
+  assert.equal(w.outcome, "rejected");
+  assert.doesNotMatch(w.speech, /general reply/);
+  assert.equal((await say(ownerCtx, "what's the weather", { notUnderstood: "off_topic" })).outcome, "rejected");
+});
+
+await test("voice: a session can't be continued by another user", async () => {
+  const amount = Math.min(500, available("w1"));
+  const v = await say(workerCtx("w1"), `I need ${amount} rupees for medicine`, request({ amount, reason: "medical" }));
+  assert.equal(v.outcome, "planned", v.speech);
+  await press(workerCtx("w2"), v.sessionId);
+  assert.equal(advances().length, 0);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
-fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+try {
+  fs.rmSync(process.env.DATA_DIR, { recursive: true, force: true });
+} catch {
+  /* Windows keeps the open SQLite file locked until this process exits */
+}
 process.exit(failed ? 1 : 0);

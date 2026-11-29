@@ -1,4 +1,5 @@
 import { takeTurn } from "@/app/lib/agents/worker-agent";
+import { workerFacts } from "@/app/lib/server/advances";
 import { ServiceError } from "@/app/lib/server/service";
 import { readJson, respondWorker } from "@/app/lib/server/http";
 
@@ -12,6 +13,6 @@ export async function POST(req: Request) {
     const b = await readJson(req);
     if (typeof b.text !== "string") throw new ServiceError("Say or type what you need.");
     const draftId = typeof b.draftId === "string" ? b.draftId.slice(0, 40) : undefined;
-    return { turn: await takeTurn(worker.id, b.text, draftId) };
+    return { turn: await takeTurn(worker.id, b.text, draftId, workerFacts(worker)) };
   });
 }

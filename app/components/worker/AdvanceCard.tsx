@@ -49,6 +49,8 @@ export function AdvanceCard() {
   const [phase, setPhase] = useState<"idle" | "recording" | "transcribing" | "thinking" | "submitting">("idle");
   const [seconds, setSeconds] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+  // The assistant's answer to a question or greeting (not a warning).
+  const [answer, setAnswer] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
 
   const recorder = useRef<MediaRecorder | null>(null);
@@ -106,6 +108,7 @@ export function AdvanceCard() {
     const clean = said.trim();
     if (!clean) return;
     setNotice(null);
+    setAnswer(null);
     setOutcome(null);
     setPhase("thinking");
     const r = await call<{ turn: TurnResult }>("POST", "/api/advances/interpret", { text: clean, draftId: turn && "draftId" in turn ? turn.draftId : undefined });
@@ -115,7 +118,7 @@ export function AdvanceCard() {
     const t = r.data.turn;
     if (t.kind === "not_advance") {
       setTurn(null);
-      setNotice(t.message);
+      setAnswer(t.message);
       void speak(t.message, t.language);
       return;
     }
@@ -282,6 +285,7 @@ export function AdvanceCard() {
             </div>
           </div>
         )}
+        {answer && <Notice tone="info" className="mt-3">{answer}</Notice>}
         {notice && <Notice tone="warn" className="mt-3">{notice}</Notice>}
       </Card>
 
