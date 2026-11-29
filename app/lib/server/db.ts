@@ -2,6 +2,7 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
+import { DATA_DIR } from "./data-dir";
 import { DEFAULT_RULES } from "@/app/lib/merchant/incentives";
 import { SEED_ATTENDANCE, SEED_PAYOUTS, SEED_TRANSACTIONS, SEED_WORKERS } from "@/app/lib/merchant/mock-data";
 import type { AdvanceConfig, AdvanceRequest } from "@/app/lib/advances/types";
@@ -69,7 +70,7 @@ export function listWorkspaces(): Workspace[] {
     /* no database yet */
   }
   try {
-    for (const f of fs.readdirSync(DATA_DIR)) {
+    for (const f of fs.readdirSync(/*turbopackIgnore: true*/ DATA_DIR)) {
       const name = f.endsWith(".json") ? f.slice(0, -5) : "";
       if (BUSINESS_WS.test(name)) all.add(name as Workspace);
     }
@@ -112,8 +113,7 @@ export interface BusinessSettings {
   defaultWage?: number;
 }
 
-// DATA_DIR lets a host with a read-only project folder (Vercel) keep the database in a writable one such as /tmp.
-export const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), ".data");
+export { DATA_DIR };
 const DIR = DATA_DIR;
 export const SQLITE_PATH = process.env.SQLITE_PATH || path.join(DIR, "bolpay.sqlite");
 /** The pre-SQLite JSON file for a workspace, read once to import its data. */

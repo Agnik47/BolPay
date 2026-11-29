@@ -2,6 +2,7 @@ import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { DATA_DIR } from "@/app/lib/server/data-dir";
 import { getWorkspace } from "@/app/lib/server/db";
 
 /**
@@ -15,7 +16,7 @@ interface Stored {
   connectedAt?: string;
 }
 
-const FILE = path.join(process.env.DATA_DIR || path.join(process.cwd(), ".data"), "cashfree-mcp.json");
+const FILE = path.join(DATA_DIR, "cashfree-mcp.json");
 
 function readAll(): Record<string, Stored | undefined> {
   try {

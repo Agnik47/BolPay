@@ -1,6 +1,7 @@
 import "server-only";
 import fs from "node:fs";
 import path from "node:path";
+import { DATA_DIR } from "@/app/lib/server/data-dir";
 import { getWorkspace } from "@/app/lib/server/db";
 import { flattenEmployeeRecords, mapAttendanceReport, type MappedAttendance } from "./mapper";
 
@@ -61,7 +62,7 @@ interface Stored {
   lastSync?: SyncSummary;
 }
 
-const FILE = path.join(process.env.DATA_DIR || path.join(process.cwd(), ".data"), "integrations.json");
+const FILE = path.join(DATA_DIR, "integrations.json");
 
 /**
  * Each business has its own Zoho connection: the demo business keeps the original "zoho" slot, every
