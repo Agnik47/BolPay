@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { demoMode, supabaseConfigured } from "@/app/lib/auth/mode";
 
 // /signup and /join are how a person becomes an owner / is let in by an invite; /onboarding stays protected.
 const PUBLIC_PATHS = ["/login", "/signup", "/join", "/terms", "/privacy"];
@@ -10,6 +11,18 @@ const PUBLIC_PATHS = ["/login", "/signup", "/join", "/terms", "/privacy"];
  * handlers verify the session (and role) again before touching data.
  */
 export async function updateSession(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  const isPublic = path.startsWith("/api") || PUBLIC_PATHS.some((p) => path.startsWith(p));
+
+  // Without Supabase keys there are no sessions to refresh: demo mode lets everyone in, otherwise only public pages.
+  if (!supabaseConfigured) {
+    if (demoMode || isPublic) return NextResponse.next({ request });
+    const url = request.nextUrl.clone();
+    url.pathname = "/login";
+    url.search = "";
+    return NextResponse.redirect(url);
+  }
+
   let response = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -33,9 +46,8 @@ export async function updateSession(request: NextRequest) {
   // Do not run code between createServerClient and getClaims().
   const { data } = await supabase.auth.getClaims();
   const signedIn = Boolean(data?.claims);
-  const path = request.nextUrl.pathname;
 
-  if (!signedIn && !path.startsWith("/api") && !PUBLIC_PATHS.some((p) => path.startsWith(p))) {
+  if (!signedIn && !isPublic) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     url.search = "";

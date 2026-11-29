@@ -1,6 +1,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
+import { AUTH_NOT_CONFIGURED, supabaseConfigured } from "@/app/lib/auth/mode";
 import { createClient } from "@/app/lib/supabase/server";
 
 export interface LoginState {
@@ -12,6 +13,7 @@ export async function signIn(_prev: LoginState, formData: FormData): Promise<Log
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
   if (!email || !password) return { error: "Enter your email and password.", email };
+  if (!supabaseConfigured) return { error: AUTH_NOT_CONFIGURED, email };
 
   const supabase = await createClient();
   const { data, error } = await supabase.auth.signInWithPassword({ email, password });
@@ -26,7 +28,9 @@ export async function signIn(_prev: LoginState, formData: FormData): Promise<Log
 }
 
 export async function signOut() {
-  const supabase = await createClient();
-  await supabase.auth.signOut();
+  if (supabaseConfigured) {
+    const supabase = await createClient();
+    await supabase.auth.signOut();
+  }
   redirect("/login");
 }

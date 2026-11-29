@@ -4,6 +4,7 @@ import { getSession } from "@/app/lib/auth/dal";
 import { withRequestWorkspace } from "@/app/lib/server/http";
 import { claimWorkers, ServiceError, setOwnUpiOnce, unassignedWorkers } from "@/app/lib/server/service";
 import { getDb } from "@/app/lib/server/db";
+import { AUTH_NOT_CONFIGURED, supabaseConfigured } from "@/app/lib/auth/mode";
 import { createClient } from "@/app/lib/supabase/server";
 
 export interface JoinState {
@@ -43,6 +44,8 @@ export async function joinWithInvite(_prev: JoinState, formData: FormData): Prom
   if (mode === "signup" && password.length < 8) return { ...keep, error: "Use at least 8 characters for your password." };
   if (password.length > 72) return { ...keep, error: "Passwords can be at most 72 characters." };
 
+  if (!supabaseConfigured) return { ...keep, error: AUTH_NOT_CONFIGURED };
+
   const supabase = await createClient();
   const preview = await supabase.rpc("preview_invite", { p_token: token });
   if (!preview.data?.length) return { ...keep, error: joinError("invalid_invite") };
@@ -64,6 +67,7 @@ export async function joinWithInvite(_prev: JoinState, formData: FormData): Prom
 /** For someone already signed in without a business (e.g. they started owner sign-up, then opened an invite). */
 export async function joinAsCurrentUser(token: string): Promise<JoinState> {
   if (!TOKEN.test(token)) return { error: "This invite link isn't valid." };
+  if (!supabaseConfigured) return { error: AUTH_NOT_CONFIGURED };
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("accept_invite", { p_token: token });
   if (error || !data?.length) return { error: joinError(error?.message ?? "") };

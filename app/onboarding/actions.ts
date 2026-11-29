@@ -4,6 +4,7 @@ import { getAuthUser, getSession } from "@/app/lib/auth/dal";
 import { withRequestWorkspace } from "@/app/lib/server/http";
 import { applyBusinessSetup, assignSupervisor, ServiceError, type BusinessSetup } from "@/app/lib/server/service";
 import { canActOnWorker, getDb } from "@/app/lib/server/db";
+import { AUTH_NOT_CONFIGURED, supabaseConfigured } from "@/app/lib/auth/mode";
 import { createClient } from "@/app/lib/supabase/server";
 
 export type Result<T = object> = ({ ok: true } & T) | { ok?: false; error: string };
@@ -108,6 +109,7 @@ export async function createInvite(input: { role: "supervisor" | "worker"; worke
       if (!worker) return { error: "That worker isn't on your team." };
       name = worker.name;
     }
+    if (!supabaseConfigured) return { error: AUTH_NOT_CONFIGURED };
     const supabase = await createClient();
     const { data, error } = await supabase.rpc("create_invite", { p_role: input.role, p_worker_ref: workerRef, p_name: name });
     if (error || !data) return { error: friendly(error?.message ?? "") };
@@ -133,7 +135,7 @@ export async function assignTeam(ids: string[], supervisorId: string | null): Pr
 /** Owner: the supervisors in this business, to put workers on their teams. */
 export async function listSupervisors(): Promise<{ id: string; name: string }[]> {
   const session = await getSession();
-  if (!session || session.role !== "owner") return [];
+  if (!session || session.role !== "owner" || !supabaseConfigured) return [];
   const supabase = await createClient();
   const { data } = await supabase.from("members").select("user_id, display_name").eq("business_id", session.business.id).eq("role", "supervisor");
   return (data ?? []).map((m) => ({ id: m.user_id, name: m.display_name || "Supervisor" }));
