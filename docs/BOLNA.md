@@ -78,8 +78,14 @@ approve or reject them by voice. The Advances page has a **Review requests by vo
 `BOLNA_OWNER_PHONE`) and **Or talk here in the browser**.
 - **Identity:** the call is created by the owner's signed-in request and noted as theirs (`/api/advances/bolna-call`, `/api/advances/bolna-session`).
   The tool endpoint refuses any owner-line call that no signed-in owner started, and any owner call on the worker line.
-- **What an owner may do on a call:** only `approve_advance`, `reject_advance`, read-only questions, chat and explanations (`onlyActions` in
+- **What an owner may do on a call:** only `approve_advance`, `reject_advance` and read-only questions (`onlyActions` in
   `app/lib/voice/executor.ts`). Payouts, wages, attendance and settings are refused and stay in the app.
+- **What the agent may claim:** every tool reply carries `changed` (true only when an approval, rejection or request was really carried out, never in a dry run). The
+  agents' prompts forbid saying anything was approved, rejected or sent unless the reply's own words say so. On the owner line the planner only sees
+  approve, reject and read-only questions, and an approve or reject request that doesn't say "advance" is read as an advance request (`owner-text.ts`).
+- **Which calls the Owner Line accepts:** one started by a signed-in owner's request (the button, or the automatic call), or an **outbound** call that Bolna
+  dialled to `BOLNA_OWNER_PHONE` (for example a test call from Agent Studio, which uses the `demo` dataset). An inbound call is never accepted, even from the
+  owner's number, because caller ID can be faked. Anything else is refused and the agent says it is having trouble.
 - **Safety of an approval:** the same voice approval as in the app. It reads back the exact worker and amount, needs a clear yes, refuses a
   different amount, and only then sends the payment through Cashfree. `BOLNA_DRY_RUN=true` rehearses it without approving or paying.
 - **Settings:** `BOLNA_OWNER_AGENT_ID`, `BOLNA_OWNER_PHONE`, and the same number in `BOLNA_CALL_ALLOWLIST`. The call webhook goes to the same

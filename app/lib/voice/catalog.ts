@@ -129,9 +129,9 @@ export function queryKindsFor(role: CatalogRole): string[] {
 }
 
 /** The action reference that goes into the planner prompt, limited to what this role may do. */
-export function renderActionDocs(role: CatalogRole = "owner"): string {
+export function renderActionDocs(role: CatalogRole = "owner", only?: readonly string[]): string {
   return Object.entries(CATALOG.actions)
-    .filter(([name]) => roleMayUse(role, name))
+    .filter(([name]) => roleMayUse(role, name) && (!only || only.includes(name)))
     .map(([name, a]) => {
       const slots = Object.entries(a.slots)
         .map(([k, s]) => (name === "query" && k === "query" ? "query (a kind from the Query kinds list, required)" : slotDoc(k, s)))
@@ -149,13 +149,13 @@ export function renderQueryKinds(role: CatalogRole = "owner"): string {
 const compactArgs = (args: Record<string, unknown>) => JSON.stringify(args);
 
 /** Few-shot examples from the catalog (examples teach the format; they are not lookup tables). */
-export function renderExamples(role: CatalogRole = "owner"): string {
+export function renderExamples(role: CatalogRole = "owner", only?: readonly string[]): string {
   const lines: string[] = [];
   for (const [name, a] of Object.entries(CATALOG.actions)) {
-    if (!roleMayUse(role, name)) continue;
+    if (!roleMayUse(role, name) || (only && !only.includes(name))) continue;
     for (const ex of a.examples.slice(0, 1)) lines.push(`"${ex.say}" -> ${ex.steps.map((s) => `${s.action} ${compactArgs(s.args)}`).join(" | ")}`);
   }
-  if (role !== "worker") for (const ex of CATALOG.flowExamples) lines.push(`"${ex.say}" -> ${ex.steps.map((s) => `${s.action} ${compactArgs(s.args)}`).join(" | ")}`);
+  if (role !== "worker" && !only) for (const ex of CATALOG.flowExamples) lines.push(`"${ex.say}" -> ${ex.steps.map((s) => `${s.action} ${compactArgs(s.args)}`).join(" | ")}`);
   return lines.join("\n");
 }
 

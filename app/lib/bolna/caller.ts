@@ -77,8 +77,19 @@ export async function verifiedCaller(executionId: string): Promise<VerifiedCalle
   if (Number.isFinite(started) && now - started > MAX_CALL_AGE_MS) throw new BolnaError("Call is too old", 403);
 
   const web = boundWebCall(executionId);
-  // The owner line is only ever for an owner whose signed-in request started the call, and the worker line never accepts one.
-  if (onOwnerLine && web?.role !== "owner") throw new BolnaError("Owner line calls must be started by a signed-in owner", 403);
+  // The owner line is only ever for an owner: either a signed-in owner's request started the call, or Bolna itself dialled the
+  // owner's own number (BOLNA_OWNER_PHONE), for example a test call from Agent Studio. Only someone with the Bolna account can make
+  // Bolna dial that number. An INBOUND call is never accepted this way, because caller ID can be faked. The worker line never accepts an owner.
+  if (onOwnerLine && web?.role !== "owner") {
+    const ownerKey = phoneKey(process.env.BOLNA_OWNER_PHONE);
+    const t = e.telephony_data;
+    if (t?.call_type === "outbound" && ownerKey && phoneKey(t.to_number) === ownerKey) {
+      const who: VerifiedCaller = { kind: "web", workspace: "demo", workerId: "", name: "Owner", userId: "bolna-owner-phone", role: "owner", channel: "call-me" };
+      cache.set(executionId, { who, at: now });
+      return who;
+    }
+    throw new BolnaError("Owner line calls must be started by a signed-in owner, or dial the owner's own number", 403);
+  }
   if (!onOwnerLine && web?.role === "owner") throw new BolnaError("An owner call on the worker line", 403);
   let who: VerifiedCaller;
   if (web) {

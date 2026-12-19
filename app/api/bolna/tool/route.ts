@@ -3,6 +3,7 @@ import { checkSecret } from "@/app/lib/bolna/auth";
 import { findWorkerByPhone, verifiedCaller, type VerifiedCaller } from "@/app/lib/bolna/caller";
 import { BolnaError, bolnaConfigured } from "@/app/lib/bolna/client";
 import { bolnaLog, clip, shortId } from "@/app/lib/bolna/log";
+import { forOwnerLine } from "@/app/lib/bolna/owner-text";
 import { noteWorkerCall } from "@/app/lib/bolna/web";
 import { rateLimit } from "@/app/lib/server/http";
 import { getDb, logAudit, runInWorkspace, saveDb, type Workspace } from "@/app/lib/server/db";
@@ -13,7 +14,7 @@ import type { VoiceCtx } from "@/app/lib/voice/executor";
 
 const MAX_TEXT = 600;
 /** What an owner may do on a phone call: advance requests and read-only questions. Payouts, wages and attendance stay in the app. */
-const OWNER_PHONE_ACTIONS = ["approve_advance", "reject_advance", "query", "chat", "explain"] as const;
+const OWNER_PHONE_ACTIONS = ["approve_advance", "reject_advance", "query"] as const;
 
 /** Bolna call id -> the assistant's conversation, so a follow-up ("yes") continues the same conversation. */
 const conversations = () => ((globalThis as unknown as { __bolnaConversations?: Map<string, { sessionId: string; at: number }> }).__bolnaConversations ??= new Map());
@@ -58,6 +59,12 @@ export async function POST(req: Request) {
   } catch (err) {
     const status = err instanceof BolnaError ? err.status : 502;
     if (status >= 500) console.error("Bolna call lookup failed", err);
+    // The owner line was reached from a number that is not the owner's. Say so out loud (a plain 200, so the agent reads it as it is)
+    // instead of failing silently, which makes the agent talk about "trouble".
+    if (err instanceof BolnaError && err.message.startsWith("Owner line calls must be started")) {
+      bolnaLog(`call ${shortId(executionId)} refused (403): not the owner's number`);
+      return say("This phone is not the registered owner number, so I can't read or decide advance requests on this call. Please use the Advances page in the BolPay app, or call from the owner's number.", { error: err.message, changed: false });
+    }
     bolnaLog(`call ${shortId(executionId)} refused (${status}): ${err instanceof Error ? err.message : "call check failed"}`);
     return say("Sorry, I can't help with this call right now.", { error: err instanceof Error ? err.message : "Call check failed" }, status === 404 ? 403 : status);
   }
@@ -117,7 +124,7 @@ export async function POST(req: Request) {
   const view = await runInWorkspace(workspace, () =>
     handleTurn({
       sessionId: map.get(executionId)?.sessionId ?? null,
-      text,
+      text: ctx.onlyActions ? forOwnerLine(text) : text,
       dryRun,
       ctx,
       userId,
@@ -136,5 +143,8 @@ export async function POST(req: Request) {
     console.error("Could not record phone turn", err);
   }
   // `awaiting` tells the agent whether to wait for a yes/no ("confirm") or an answer ("reply") before anything else.
-  return say(view.speech, { awaiting: view.awaiting });
+  // `changed` is true only when a decision or request was really carried out on this turn (never in a dry run). The agent must not tell
+  // anyone that something was approved, rejected or sent unless it is true.
+  const changed = !dryRun && view.outcome === "executed" && view.steps.some((st) => st.status === "done" && st.risk !== "read");
+  return say(view.speech, { awaiting: view.awaiting, changed });
 }
