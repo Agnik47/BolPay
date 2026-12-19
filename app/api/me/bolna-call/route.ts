@@ -34,7 +34,7 @@ export async function POST() {
       throw new ServiceError("Could not place the call. Please try again.", 502);
     }
     const workspace = getWorkspace();
-    bindWebCall(executionId, { workspace, workerId: worker.id, name: worker.name, userId: `bolna:${workspace}:${worker.id}`, channel: "call-me" });
+    bindWebCall(executionId, { workspace, workerId: worker.id, name: worker.name, userId: `bolna:${workspace}:${worker.id}`, role: "worker", channel: "call-me" });
     bolnaLog(`call ${executionId.slice(0, 8)} placed to ${worker.name} (...${target.end}) from the call-me button`);
     return { queued: true, numberEnd: target.end };
   });

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { requireRole } from "@/app/lib/auth/dal";
 import { AdvancesView } from "@/app/components/merchant/views/AdvancesView";
+import { LazyOwnerVoiceCard } from "@/app/components/Lazy";
 import { ContentSkeleton } from "@/app/components/Skeleton";
 
 export const metadata: Metadata = { title: "Emergency advances · BolPay" };
@@ -20,5 +21,12 @@ export default function Page() {
 
 async function AuthedAdvances() {
   await requireRole(["owner"]);
-  return <AdvancesView />;
+  return (
+    <>
+      <AdvancesView />
+      <div className="mt-5">
+        <LazyOwnerVoiceCard />
+      </div>
+    </>
+  );
 }

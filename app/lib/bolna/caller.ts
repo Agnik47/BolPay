@@ -51,7 +51,7 @@ const VERIFIED_FOR_MS = 20 * 60_000;
 /** Who is on a call: a phone number from Bolna's record, or a worker who started the call from their signed-in page (in the browser, or by asking BolPay to phone them). */
 export type VerifiedCaller =
   | { kind: "phone"; key: string }
-  | { kind: "web"; workspace: Workspace; workerId: string; name: string; userId: string; channel: "browser" | "call-me" };
+  | { kind: "web"; workspace: Workspace; workerId: string; name: string; userId: string; role: "worker" | "owner"; channel: "browser" | "call-me" };
 
 const verified = () => ((globalThis as unknown as { __bolnaCalls?: Map<string, { who: VerifiedCaller; at: number }> }).__bolnaCalls ??= new Map());
 
@@ -69,12 +69,17 @@ export async function verifiedCaller(executionId: string): Promise<VerifiedCalle
   if (hit) return hit.who;
 
   const e = await getExecution(executionId);
-  if (e.agent_id !== process.env.BOLNA_AGENT_ID) throw new BolnaError("Call belongs to another agent", 403);
+  const ownerAgent = process.env.BOLNA_OWNER_AGENT_ID;
+  const onOwnerLine = Boolean(ownerAgent) && e.agent_id === ownerAgent;
+  if (e.agent_id !== process.env.BOLNA_AGENT_ID && !onOwnerLine) throw new BolnaError("Call belongs to another agent", 403);
   if (e.status && TERMINAL_STATUSES.has(e.status)) throw new BolnaError("Call has ended", 403);
   const started = e.created_at ? Date.parse(e.created_at) : NaN;
   if (Number.isFinite(started) && now - started > MAX_CALL_AGE_MS) throw new BolnaError("Call is too old", 403);
 
   const web = boundWebCall(executionId);
+  // The owner line is only ever for an owner whose signed-in request started the call, and the worker line never accepts one.
+  if (onOwnerLine && web?.role !== "owner") throw new BolnaError("Owner line calls must be started by a signed-in owner", 403);
+  if (!onOwnerLine && web?.role === "owner") throw new BolnaError("An owner call on the worker line", 403);
   let who: VerifiedCaller;
   if (web) {
     who = { kind: "web", ...web };

@@ -33,7 +33,22 @@ const ERROR_TEXT: Record<string, string> = {
  * the read-back. Two ways in: BolPay has Bolna phone the number on the worker's profile (POST /api/me/bolna-call), or the
  * worker talks right here in the browser (POST /api/me/bolna-session). The Bolna API key never reaches this page.
  */
-export function BolnaCall({ onCallEnded }: { onCallEnded?: () => void }) {
+export interface BolnaCallProps {
+  onCallEnded?: () => void;
+  /** Worker page by default; the owner's Advances page passes its own routes and wording. */
+  sessionUrl?: string;
+  callUrl?: string;
+  heading?: string;
+  intro?: string;
+}
+
+export function BolnaCall({
+  onCallEnded,
+  sessionUrl = "/api/me/bolna-session",
+  callUrl = "/api/me/bolna-call",
+  heading = "Talk to the BolPay assistant",
+  intro = "Say how much you need and why, in your own language. The assistant reads your request back, and it is sent to your employer only after you say yes.",
+}: BolnaCallProps) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [dryRun, setDryRun] = useState(false);
   const [phoneEnd, setPhoneEnd] = useState<string | null>(null);
@@ -51,7 +66,7 @@ export function BolnaCall({ onCallEnded }: { onCallEnded?: () => void }) {
     const ctl = new AbortController();
     void (async () => {
       try {
-        const res = await fetch("/api/me/bolna-session", { signal: ctl.signal, cache: "no-store" });
+        const res = await fetch(sessionUrl, { signal: ctl.signal, cache: "no-store" });
         const d = (await res.json().catch(() => ({}))) as { enabled?: boolean; dryRun?: boolean; phone?: { numberEnd: string } | null };
         if (ctl.signal.aborted) return;
         setDryRun(Boolean(d.dryRun));
@@ -62,7 +77,7 @@ export function BolnaCall({ onCallEnded }: { onCallEnded?: () => void }) {
       }
     })();
     return () => ctl.abort();
-  }, []);
+  }, [sessionUrl]);
 
   // After BolPay has asked Bolna to phone the worker, look at the requests list every few seconds for a while, so a
   // request made on the call shows up without a reload. Stops by itself, and when the page goes away.
@@ -92,7 +107,7 @@ export function BolnaCall({ onCallEnded }: { onCallEnded?: () => void }) {
     setError(null);
     setRing("starting");
     try {
-      const res = await fetch("/api/me/bolna-call", { method: "POST" });
+      const res = await fetch(callUrl, { method: "POST" });
       const d = (await res.json().catch(() => ({}))) as { error?: string; queued?: boolean };
       if (!res.ok || !d.queued) {
         setError(d.error ?? "Could not place the call. Please try again.");
@@ -112,7 +127,7 @@ export function BolnaCall({ onCallEnded }: { onCallEnded?: () => void }) {
     setPhase("connecting");
     try {
       const { BolnaWebCall } = await import("@bolna/web-call");
-      const call = new BolnaWebCall({ sessionUrl: "/api/me/bolna-session", transcript: "final" });
+      const call = new BolnaWebCall({ sessionUrl, transcript: "final" });
       callRef.current = call;
       call.on("state-change", (state) => {
         if (state === "active") setPhase("live");
@@ -146,10 +161,8 @@ export function BolnaCall({ onCallEnded }: { onCallEnded?: () => void }) {
   return (
     <div className="space-y-3" aria-live="polite">
       <div className="rounded-md border border-slate-200 bg-slate-50 px-3.5 py-3">
-        <p className="text-sm font-medium text-slate-900">Talk to the BolPay assistant</p>
-        <p className="mt-1 text-sm text-slate-600">
-          Say how much you need and why, in your own language. The assistant reads your request back, and it is sent to your employer only after you say yes.
-        </p>
+        <p className="text-sm font-medium text-slate-900">{heading}</p>
+        <p className="mt-1 text-sm text-slate-600">{intro}</p>
         {dryRun && <p className="mt-1.5 text-xs text-amber-700">Test mode: requests are read back but not created.</p>}
       </div>
 
@@ -175,7 +188,7 @@ export function BolnaCall({ onCallEnded }: { onCallEnded?: () => void }) {
 
       {ring === "ringing" && phoneEnd && (
         <Notice tone="info">
-          Calling your phone ending {phoneEnd} now. Answer it and tell the assistant what you need. Your request will appear under My advance requests.
+          Calling your phone ending {phoneEnd} now. Answer it and talk to the assistant.
         </Notice>
       )}
       {error && <Notice tone="warn">{error}</Notice>}

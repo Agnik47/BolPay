@@ -72,6 +72,39 @@ curl -s -X POST https://YOUR-SITE/api/bolna/tool -H 'content-type: application/j
 ```
 A real, running call id is required, because the caller is read from Bolna. For local tests `BOLNA_API_URL` can point at a fake Bolna.
 
+## Owner line: review advance requests by voice (Advances page)
+A second Bolna agent, **BolPay Owner Line** (`BOLNA_OWNER_AGENT_ID`), lets the signed-in owner hear which advance requests are waiting and
+approve or reject them by voice. The Advances page has a **Review requests by voice** card with **Call me on my phone** (dials
+`BOLNA_OWNER_PHONE`) and **Or talk here in the browser**.
+- **Identity:** the call is created by the owner's signed-in request and noted as theirs (`/api/advances/bolna-call`, `/api/advances/bolna-session`).
+  The tool endpoint refuses any owner-line call that no signed-in owner started, and any owner call on the worker line.
+- **What an owner may do on a call:** only `approve_advance`, `reject_advance`, read-only questions, chat and explanations (`onlyActions` in
+  `app/lib/voice/executor.ts`). Payouts, wages, attendance and settings are refused and stay in the app.
+- **Safety of an approval:** the same voice approval as in the app. It reads back the exact worker and amount, needs a clear yes, refuses a
+  different amount, and only then sends the payment through Cashfree. `BOLNA_DRY_RUN=true` rehearses it without approving or paying.
+- **Settings:** `BOLNA_OWNER_AGENT_ID`, `BOLNA_OWNER_PHONE`, and the same number in `BOLNA_CALL_ALLOWLIST`. The call webhook goes to the same
+  `/api/bolna/webhook`. Create the agent like the worker agent, with an owner prompt and the same `bolpay_assistant` function.
+
+### Automatic call to the owner when a request arrives
+With `BOLNA_OWNER_AUTOCALL=true`, the moment a worker's advance request is waiting for the owner (or escalated), BolPay phones the owner on
+the Owner Line, so nobody has to press the button (it stays on the Advances page). The hook is one line in `queue()`
+(`app/lib/agents/manager-agent.ts`) calling `phoneOwnerAboutAdvance` (`app/lib/bolna/owner-alert.ts`).
+- **At most one call per request** (the request's history records "Owner phoned"), and no new call within 2 minutes of the last one, because a call
+  already reads out every waiting request.
+- **Only while the owner is marked available** on the Advances page, and only for the demo business (the one configured owner number).
+- **The number is the server's** `BOLNA_OWNER_PHONE`, and it must be on `BOLNA_CALL_ALLOWLIST`. If the call can't be placed the request is
+  unaffected and the error is logged.
+- **Who answers speaks as the owner**, so keep that phone safe. They can only handle advance requests, and an approval needs a clear yes to the exact
+  worker and amount. Set `BOLNA_DRY_RUN=true` to rehearse approvals without paying.
+- **When the call is made:** if the request was raised during the worker's own Bolna call (phone or browser), BolPay waits until that call has ended
+  (it checks Bolna every few seconds, for up to 8 minutes) and then phones the owner, so the owner hears about it right after the worker hangs up.
+  A request raised with no live worker call (for example typed in the app) rings the owner immediately. The Owner Line greets with
+  "There may be advance requests waiting for your decision. Shall I read them?".
+- **Retries and failures:** if Bolna refuses the call (for example while the worker's own call is still live, since the request is raised during
+  that call), BolPay tries again after 25, 60 and 120 seconds. If every attempt fails, the request's history says "Could not phone the owner" with
+  Bolna's reason, and the terminal shows each attempt as a `[bolna] owner call attempt …` line.
+- Turn it off by emptying `BOLNA_OWNER_AUTOCALL`.
+
 ## "Call me on my phone" button (BolPay phones the worker)
 The same card has a **Call me on my phone** button (`POST /api/me/bolna-call`). BolPay asks Bolna to phone the number saved on
 the worker's own profile; the worker answers and talks to the agent, exactly like a call they made themselves.

@@ -22,3 +22,4 @@ export const LazyAssistantStage = dynamic(() => import("./me/AssistantStage").th
 export const LazyFundingAgentCard = dynamic(() => import("./merchant/FundingAgentCard").then((m) => m.FundingAgentCard), { ssr: false, loading: panel });
 export const LazyRelayCard = dynamic(() => import("./merchant/RelayCard").then((m) => m.RelayCard), { ssr: false, loading: panel });
 export const LazyBolnaCard = dynamic(() => import("./merchant/BolnaCard").then((m) => m.BolnaCard), { ssr: false, loading: panel });
+export const LazyOwnerVoiceCard = dynamic(() => import("./merchant/OwnerVoiceCard").then((m) => m.OwnerVoiceCard), { ssr: false, loading: panel });

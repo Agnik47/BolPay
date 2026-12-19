@@ -405,10 +405,11 @@ async function handleTurnInner(input: TurnInput): Promise<TurnView> {
       return finish(s, { outcome: superseded ? "superseded" : "rejected", speech: `${note}${resolution.reason}`, lines: [], awaiting: null });
     }
     // A worker's plan may only contain what the catalog gives workers; the executor checks again on every step.
-    if (s.ctx.role === "worker" && resolution.steps.some((st) => !allowedFor("worker", st))) {
+    if ((s.ctx.role === "worker" || s.ctx.onlyActions) && resolution.steps.some((st) => !allowedFor(s.ctx.role, st, s.ctx.onlyActions))) {
       clearPending(s);
       record(superseded ? "superseded" : "rejected");
-      return finish(s, { outcome: superseded ? "superseded" : "rejected", speech: `${note}That's not something I can do for you; your employer handles it. I can tell you about your own pay and advances.`, lines: [], awaiting: null });
+      const refusal = s.ctx.role === "worker" ? "That's not something I can do for you; your employer handles it. I can tell you about your own pay and advances." : "On this call I can only help with emergency advance requests. Please use the BolPay app for anything else.";
+      return finish(s, { outcome: superseded ? "superseded" : "rejected", speech: `${note}${refusal}`, lines: [], awaiting: null });
     }
 
     // Deciding an advance request. An advance is not payroll: if the word was said but a payroll decision was
@@ -425,7 +426,7 @@ async function handleTurnInner(input: TurnInput): Promise<TurnView> {
     }
     for (const st of advanceSteps) {
       // Refuse before showing any figures or asking for a confirmation.
-      if (!allowedFor(s.ctx.role, st)) return stop("Only the owner can approve or reject an advance.");
+      if (!allowedFor(s.ctx.role, st, s.ctx.onlyActions)) return stop("Only the owner can approve or reject an advance.");
       const verb = st.action === "approve_advance" ? "approve" : "reject";
       const ids = new Set((st.args.workerIds as string[] | undefined) ?? []);
       const view = getViewDb();

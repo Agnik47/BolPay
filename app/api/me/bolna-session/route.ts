@@ -40,7 +40,7 @@ export async function POST() {
     }
     if (typeof minted.run_id !== "string" || !RUN_ID.test(minted.run_id)) throw new ServiceError("Could not start the call. Please try again.", 502);
     const workspace = getWorkspace();
-    bindWebCall(minted.run_id, { workspace, workerId: worker.id, name: worker.name, userId: `bolna:${workspace}:${worker.id}`, channel: "browser" });
+    bindWebCall(minted.run_id, { workspace, workerId: worker.id, name: worker.name, userId: `bolna:${workspace}:${worker.id}`, role: "worker", channel: "browser" });
     return minted;
   });
 }

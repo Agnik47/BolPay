@@ -311,13 +311,16 @@ export interface VoiceCtx {
   workerId: string | null;
   /** For the decision record and audit log. */
   userId?: string;
+  /** When set, only these actions may run in this conversation, whatever the role allows (for example an owner on a phone call). */
+  onlyActions?: readonly string[];
 }
 
 /** Supervisors record the day's work and prepare payouts; everything else is owner-only. */
 const SUPERVISOR_ACTIONS = new Set(["mark_attendance", "record_overtime", "record_units", "prepare_payouts", "query", "navigate", "chat", "explain"]);
 
 /** The catalog says which roles an action exists for; supervisors are narrowed further to their own actions. */
-export function allowedFor(role: VoiceRole, step: ResolvedStep) {
+export function allowedFor(role: VoiceRole, step: ResolvedStep, onlyActions?: readonly string[]) {
+  if (onlyActions && !onlyActions.includes(step.action)) return false;
   if (!roleMayUse(role, step.action)) return false;
   return role === "supervisor" ? SUPERVISOR_ACTIONS.has(step.action) : true;
 }
@@ -333,8 +336,8 @@ export async function runPlan(steps: ResolvedStep[], cursor: number, dryRun: boo
   let navigate: string | undefined;
   for (let i = cursor; i < steps.length; i++) {
     const step = steps[i];
-    if (!allowedFor(role, step)) {
-      outcomes[i] = { ok: false, message: role === "worker" ? "That's not something I can do for you. Your employer handles it." : "Only the owner can do that. Ask the owner to approve it." };
+    if (!allowedFor(role, step, ctx.onlyActions)) {
+      outcomes[i] = { ok: false, message: ctx.onlyActions ? "I can't do that on this call. Please use the BolPay app." : role === "worker" ? "That's not something I can do for you. Your employer handles it." : "Only the owner can do that. Ask the owner to approve it." };
       return { outcomes, cursor: i + 1, navigate };
     }
     if (step.risk === "money" && dryRun && steps.slice(0, i).some((x) => x.risk !== "read")) {

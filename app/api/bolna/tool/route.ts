@@ -3,13 +3,17 @@ import { checkSecret } from "@/app/lib/bolna/auth";
 import { findWorkerByPhone, verifiedCaller, type VerifiedCaller } from "@/app/lib/bolna/caller";
 import { BolnaError, bolnaConfigured } from "@/app/lib/bolna/client";
 import { bolnaLog, clip, shortId } from "@/app/lib/bolna/log";
+import { noteWorkerCall } from "@/app/lib/bolna/web";
 import { rateLimit } from "@/app/lib/server/http";
 import { getDb, logAudit, runInWorkspace, saveDb, type Workspace } from "@/app/lib/server/db";
 import { ServiceError } from "@/app/lib/server/service";
 import { handleTurn } from "@/app/lib/voice/session";
 import type { Worker } from "@/app/lib/merchant/types";
+import type { VoiceCtx } from "@/app/lib/voice/executor";
 
 const MAX_TEXT = 600;
+/** What an owner may do on a phone call: advance requests and read-only questions. Payouts, wages and attendance stay in the app. */
+const OWNER_PHONE_ACTIONS = ["approve_advance", "reject_advance", "query", "chat", "explain"] as const;
 
 /** Bolna call id -> the assistant's conversation, so a follow-up ("yes") continues the same conversation. */
 const conversations = () => ((globalThis as unknown as { __bolnaConversations?: Map<string, { sessionId: string; at: number }> }).__bolnaConversations ??= new Map());
@@ -65,31 +69,46 @@ export async function POST(req: Request) {
     return say("You have asked a lot in a short time. Please try again in a few minutes.", {}, (err as ServiceError).status);
   }
 
-  // A browser call belongs to the worker who started it while signed in; a phone call to the worker whose number it came from.
+  // Who is speaking: an owner on the owner line (limited to advance requests), a worker who started the call while signed
+  // in, or a worker identified by the phone number the call came from.
   let workspace: Workspace;
-  let worker: Worker;
-  if (who.kind === "web") {
-    const found = runInWorkspace(who.workspace, () => getDb().workers.find((w) => w.id === who.workerId && w.status === "active"));
-    if (!found) {
-      bolnaLog(`call ${shortId(executionId)} web call: worker ${who.workerId} is not active or not found`);
-      return say("I can't find your worker profile right now. Please ask your employer.");
-    }
+  let name: string;
+  let userId: string;
+  let ctx: VoiceCtx;
+  if (who.kind === "web" && who.role === "owner") {
     workspace = who.workspace;
-    worker = found;
+    name = who.name;
+    userId = who.userId;
+    ctx = { role: "owner", name, workerId: null, userId, onlyActions: OWNER_PHONE_ACTIONS };
   } else {
-    const match = findWorkerByPhone(who.key);
-    if (!match.ok) {
-      bolnaLog(`call ${shortId(executionId)} caller ...${who.key.slice(-4)} -> ${match.reason === "ambiguous" ? "number is on more than one worker" : "no worker has this number"}`);
-      return say(
-        match.reason === "ambiguous"
-          ? "This phone number is saved for more than one person, so I can't tell who you are. Please ask your employer to fix it."
-          : "I don't know this phone number. Please ask your employer to add it to your profile, then call again.",
-      );
+    let worker: Worker;
+    if (who.kind === "web") {
+      const found = runInWorkspace(who.workspace, () => getDb().workers.find((w) => w.id === who.workerId && w.status === "active"));
+      if (!found) {
+        bolnaLog(`call ${shortId(executionId)} web call: worker ${who.workerId} is not active or not found`);
+        return say("I can't find your worker profile right now. Please ask your employer.");
+      }
+      workspace = who.workspace;
+      worker = found;
+    } else {
+      const match = findWorkerByPhone(who.key);
+      if (!match.ok) {
+        bolnaLog(`call ${shortId(executionId)} caller ...${who.key.slice(-4)} -> ${match.reason === "ambiguous" ? "number is on more than one worker" : "no worker has this number"}`);
+        return say(
+          match.reason === "ambiguous"
+            ? "This phone number is saved for more than one person, so I can't tell who you are. Please ask your employer to fix it."
+            : "I don't know this phone number. Please ask your employer to add it to your profile, then call again.",
+        );
+      }
+      workspace = match.workspace;
+      worker = match.worker;
     }
-    workspace = match.workspace;
-    worker = match.worker;
+    name = worker.name;
+    userId = `bolna:${workspace}:${worker.id}`;
+    ctx = { role: "worker", name, workerId: worker.id, userId };
+    // So that an advance request raised on this call can phone the owner once the call has ended.
+    noteWorkerCall(`${workspace}:${worker.id}`, executionId);
   }
-  const userId = `bolna:${workspace}:${worker.id}`;
   const map = conversations();
   const now = Date.now();
   for (const [id, c] of map) if (now - c.at > KEEP_MS) map.delete(id);
@@ -100,17 +119,17 @@ export async function POST(req: Request) {
       sessionId: map.get(executionId)?.sessionId ?? null,
       text,
       dryRun,
-      ctx: { role: "worker", name: worker.name, workerId: worker.id, userId },
+      ctx,
       userId,
     }),
   );
   map.set(executionId, { sessionId: view.sessionId, at: now });
   const actions = [...new Set(view.steps.map((st) => st.action))].join(", ") || "answer";
-  bolnaLog(`call ${shortId(executionId)} ${worker.name} (${workspace}${who.kind === "web" ? (who.channel === "call-me" ? ", call-me button" : ", browser call") : ""}) said "${clip(text)}" -> ${view.outcome}${view.awaiting ? `, waiting for ${view.awaiting}` : ""}${dryRun ? ", dry run" : ""} | reply: "${clip(view.speech, 110)}"`);
+  bolnaLog(`call ${shortId(executionId)} ${name}${ctx.role === "owner" ? " (owner)" : ""} (${workspace}${who.kind === "web" ? (who.channel === "call-me" ? ", call-me button" : ", browser call") : ""}) said "${clip(text)}" -> ${view.outcome}${view.awaiting ? `, waiting for ${view.awaiting}` : ""}${dryRun ? ", dry run" : ""} | reply: "${clip(view.speech, 110)}"`);
   // A short record for the owner's Phone line card: what kind of turn and how it ended, not what was said.
   try {
     runInWorkspace(workspace, () => {
-      logAudit("phone.turn", `${worker.name}: ${actions} > ${view.outcome}${view.awaiting ? ` (waiting for ${view.awaiting})` : ""}${dryRun ? " [dry run]" : ""}`, workspace, "bolna");
+      logAudit("phone.turn", `${name}${ctx.role === "owner" ? " (owner)" : ""}: ${actions} > ${view.outcome}${view.awaiting ? ` (waiting for ${view.awaiting})` : ""}${dryRun ? " [dry run]" : ""}`, workspace, "bolna");
       saveDb(workspace);
     });
   } catch (err) {

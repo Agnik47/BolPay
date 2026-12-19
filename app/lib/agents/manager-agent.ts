@@ -4,6 +4,7 @@ import { addTrail, agentApprovedToday, configOf } from "@/app/lib/advances/store
 import type { AdvanceRequest, ApprovedBy } from "@/app/lib/advances/types";
 import { getToday } from "@/app/lib/server/context";
 import type { Db } from "@/app/lib/server/db";
+import { phoneOwnerAboutAdvance } from "@/app/lib/bolna/owner-alert";
 
 /**
  * Agent 3: Manager Agent (approval and delegation).
@@ -31,9 +32,11 @@ export function queue(a: AdvanceRequest, r: Route) {
   if (r.kind === "awaiting_approval") {
     a.status = "awaiting_approval";
     addTrail(a, "manager_agent", "Sent to the owner", r.reason);
+    phoneOwnerAboutAdvance(a); // optional: also ring the owner on the Owner Line (BOLNA_OWNER_AUTOCALL)
   } else if (r.kind === "escalate") {
     a.status = "escalated";
     addTrail(a, "manager_agent", "Escalated to the owner", r.reason);
+    phoneOwnerAboutAdvance(a);
   }
 }
 

@@ -3,7 +3,7 @@ import { checkSecret } from "@/app/lib/bolna/auth";
 import { callerKeyOf, findWorkerByPhone } from "@/app/lib/bolna/caller";
 import { boundWebCall } from "@/app/lib/bolna/web";
 import { TERMINAL_STATUSES, type Execution } from "@/app/lib/bolna/client";
-import { getDb, logAudit, runInWorkspace, saveDb } from "@/app/lib/server/db";
+import { getDb, logAudit, runInWorkspace, saveDb, type Workspace } from "@/app/lib/server/db";
 
 /**
  * POST /api/bolna/webhook
@@ -26,20 +26,33 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Malformed JSON body" }, { status: 400 });
   }
   if (typeof e.id !== "string" || !e.status || !TERMINAL_STATUSES.has(e.status)) return NextResponse.json({ ok: true, logged: false });
-  if (process.env.BOLNA_AGENT_ID && e.agent_id !== process.env.BOLNA_AGENT_ID) return NextResponse.json({ ok: true, logged: false });
+  const ours = [process.env.BOLNA_AGENT_ID, process.env.BOLNA_OWNER_AGENT_ID].filter(Boolean);
+  if (ours.length && !ours.includes(e.agent_id)) return NextResponse.json({ ok: true, logged: false });
 
   // A browser call belongs to the worker who started it; a phone call to the worker whose number it came from.
   const web = boundWebCall(e.id);
-  const key = web ? null : callerKeyOf(e);
-  const match = web ? { ok: true as const, workspace: web.workspace, worker: getDb(web.workspace).workers.find((w) => w.id === web.workerId) } : key ? findWorkerByPhone(key) : null;
-  if (!match?.ok || !match.worker) return NextResponse.json({ ok: true, logged: false });
-
-  const { workspace, worker } = match;
+  let workspace: Workspace;
+  let name: string;
+  if (web) {
+    workspace = web.workspace;
+    if (web.role === "owner") name = `${web.name} (owner)`;
+    else {
+      const w = getDb(web.workspace).workers.find((x) => x.id === web.workerId);
+      if (!w) return NextResponse.json({ ok: true, logged: false });
+      name = w.name;
+    }
+  } else {
+    const key = callerKeyOf(e);
+    const match = key ? findWorkerByPhone(key) : null;
+    if (!match?.ok) return NextResponse.json({ ok: true, logged: false });
+    workspace = match.workspace;
+    name = match.worker.name;
+  }
   const logged = runInWorkspace(workspace, () => {
     const db = getDb(workspace);
     if (db.audit.slice(-100).some((a) => a.action === "phone.call" && a.detail.includes(e.id))) return false;
     const summary = typeof e.summary === "string" && e.summary ? `; ${e.summary.replace(/\s+/g, " ").slice(0, 200)}` : "";
-    logAudit("phone.call", `${worker.name}: call ${e.id} ${e.status}, ${Math.round(e.conversation_duration ?? 0)}s${e.termination_reason ? `, ${e.termination_reason}` : ""}${summary}`, workspace, "bolna");
+    logAudit("phone.call", `${name}: call ${e.id} ${e.status}, ${Math.round(e.conversation_duration ?? 0)}s${e.termination_reason ? `, ${e.termination_reason}` : ""}${summary}`, workspace, "bolna");
     saveDb(workspace);
     return true;
   });

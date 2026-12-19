@@ -31,6 +31,9 @@ export interface Execution {
 /** Everything the phone line needs is set: the secret, a Bolna API key (to look calls up) and the agent's id. */
 export const bolnaConfigured = () => Boolean(process.env.BOLNA_SECRET && process.env.BOLNA_API_KEY && process.env.BOLNA_AGENT_ID);
 
+/** The owner line (a second Bolna agent, for owners to review advance requests by voice) is set up too. */
+export const ownerLineConfigured = () => Boolean(process.env.BOLNA_SECRET && process.env.BOLNA_API_KEY && process.env.BOLNA_OWNER_AGENT_ID);
+
 /** Fetches one call from Bolna's own records. */
 export async function getExecution(id: string): Promise<Execution> {
   if (!EXECUTION_ID.test(id)) throw new BolnaError("Not a call id", 400);
@@ -54,9 +57,8 @@ export function callerNumber(e: Execution): string | undefined {
  * Asks Bolna for a short-lived, single-use web call session for our agent. The browser gets this JSON (it holds the
  * connection details and the call's `run_id`), never the API key.
  */
-export async function mintWebCallSession(): Promise<Record<string, unknown> & { run_id?: string }> {
+export async function mintWebCallSession(agentId: string | undefined = process.env.BOLNA_AGENT_ID): Promise<Record<string, unknown> & { run_id?: string }> {
   const key = process.env.BOLNA_API_KEY;
-  const agentId = process.env.BOLNA_AGENT_ID;
   if (!key || !agentId) throw new BolnaError("Key not set: BOLNA_API_KEY and BOLNA_AGENT_ID are required.", 503);
   const res = await fetch(`${BASE}/web-call/session`, {
     method: "POST",
@@ -73,9 +75,8 @@ export async function mintWebCallSession(): Promise<Record<string, unknown> & { 
  * Asks Bolna to phone a number with our agent (POST /call). Bolna dials from the account's default number. Returns the
  * call's execution id, which is how the call is recognised when the agent later calls our tool endpoint.
  */
-export async function placeOutboundCall(recipientE164: string): Promise<{ executionId: string }> {
+export async function placeOutboundCall(recipientE164: string, agentId: string | undefined = process.env.BOLNA_AGENT_ID): Promise<{ executionId: string }> {
   const key = process.env.BOLNA_API_KEY;
-  const agentId = process.env.BOLNA_AGENT_ID;
   if (!key || !agentId) throw new BolnaError("Key not set: BOLNA_API_KEY and BOLNA_AGENT_ID are required.", 503);
   const res = await fetch(`${BASE}/call`, {
     method: "POST",
