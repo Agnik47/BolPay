@@ -1,0 +1,106 @@
+import { connection, NextResponse } from "next/server";
+import { checkSecret } from "@/app/lib/bolna/auth";
+import { findWorkerByPhone, verifiedCaller } from "@/app/lib/bolna/caller";
+import { BolnaError, bolnaConfigured } from "@/app/lib/bolna/client";
+import { bolnaLog, clip, shortId } from "@/app/lib/bolna/log";
+import { rateLimit } from "@/app/lib/server/http";
+import { logAudit, runInWorkspace, saveDb } from "@/app/lib/server/db";
+import { ServiceError } from "@/app/lib/server/service";
+import { handleTurn } from "@/app/lib/voice/session";
+
+const MAX_TEXT = 600;
+
+/** Bolna call id -> the assistant's conversation, so a follow-up ("yes") continues the same conversation. */
+const conversations = () => ((globalThis as unknown as { __bolnaConversations?: Map<string, { sessionId: string; at: number }> }).__bolnaConversations ??= new Map());
+const KEEP_MS = 30 * 60_000;
+
+/** What the agent should say. The agent's prompt tells it to read `speech` aloud as it is. */
+const say = (speech: string, extra: Record<string, unknown> = {}, status = 200) => NextResponse.json({ speech, ...extra }, { status });
+
+/**
+ * POST /api/bolna/tool  { execution_id, caller_said }
+ * Called by the Bolna phone agent's custom function, for workers only. The caller is the worker whose phone number
+ * Bolna's own record of the call shows; the same worker-mode assistant as in the app answers (their own pay,
+ * attendance and advance requests). An advance still needs the worker to say yes to the read-back, and is then
+ * approved or refused by BolPay's own rules, never by the phone agent.
+ */
+export async function POST(req: Request) {
+  await connection();
+  const denied = checkSecret(req);
+  if (denied) {
+    bolnaLog(`refused (${denied.status}): ${denied.status === 503 ? "BOLNA_SECRET is not set on the server" : "wrong or missing x-bolna-secret header"}`);
+    return denied;
+  }
+  if (!bolnaConfigured()) {
+    bolnaLog("refused (503): BOLNA_API_KEY or BOLNA_AGENT_ID is not set");
+    return say("The phone assistant isn't set up yet.", { error: "Key not set: BOLNA_API_KEY and BOLNA_AGENT_ID are required." }, 503);
+  }
+
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = await req.json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  } catch {
+    return say("Sorry, something went wrong. Please try again.", { error: "Malformed JSON body" }, 400);
+  }
+  const executionId = String(body.execution_id ?? "").trim();
+  const text = String(body.caller_said ?? "").trim().slice(0, MAX_TEXT);
+  if (!text) return say("I didn't catch that. Could you say it again?");
+
+  let key: string;
+  try {
+    key = (await verifiedCaller(executionId)).key;
+  } catch (err) {
+    const status = err instanceof BolnaError ? err.status : 502;
+    if (status >= 500) console.error("Bolna call lookup failed", err);
+    bolnaLog(`call ${shortId(executionId)} refused (${status}): ${err instanceof Error ? err.message : "call check failed"}`);
+    return say("Sorry, I can't help with this call right now.", { error: err instanceof Error ? err.message : "Call check failed" }, status === 404 ? 403 : status);
+  }
+
+  try {
+    rateLimit(`bolna:${key}`, 40, 10 * 60_000);
+  } catch (err) {
+    bolnaLog(`call ${shortId(executionId)} rate limited`);
+    return say("You have asked a lot in a short time. Please try again in a few minutes.", {}, (err as ServiceError).status);
+  }
+
+  const match = findWorkerByPhone(key);
+  if (!match.ok) {
+    bolnaLog(`call ${shortId(executionId)} caller ...${key.slice(-4)} -> ${match.reason === "ambiguous" ? "number is on more than one worker" : "no worker has this number"}`);
+    return say(
+      match.reason === "ambiguous"
+        ? "This phone number is saved for more than one person, so I can't tell who you are. Please ask your employer to fix it."
+        : "I don't know this phone number. Please ask your employer to add it to your profile, then call again.",
+    );
+  }
+  const { workspace, worker } = match;
+  const userId = `bolna:${workspace}:${worker.id}`;
+  const map = conversations();
+  const now = Date.now();
+  for (const [id, c] of map) if (now - c.at > KEEP_MS) map.delete(id);
+
+  const dryRun = process.env.BOLNA_DRY_RUN === "true";
+  const view = await runInWorkspace(workspace, () =>
+    handleTurn({
+      sessionId: map.get(executionId)?.sessionId ?? null,
+      text,
+      dryRun,
+      ctx: { role: "worker", name: worker.name, workerId: worker.id, userId },
+      userId,
+    }),
+  );
+  map.set(executionId, { sessionId: view.sessionId, at: now });
+  const actions = [...new Set(view.steps.map((st) => st.action))].join(", ") || "answer";
+  bolnaLog(`call ${shortId(executionId)} ${worker.name} (${workspace}) said "${clip(text)}" -> ${view.outcome}${view.awaiting ? `, waiting for ${view.awaiting}` : ""}${dryRun ? ", dry run" : ""} | reply: "${clip(view.speech, 110)}"`);
+  // A short record for the owner's Phone line card: what kind of turn and how it ended, not what was said.
+  try {
+    runInWorkspace(workspace, () => {
+      logAudit("phone.turn", `${worker.name}: ${actions} > ${view.outcome}${view.awaiting ? ` (waiting for ${view.awaiting})` : ""}${dryRun ? " [dry run]" : ""}`, workspace, "bolna");
+      saveDb(workspace);
+    });
+  } catch (err) {
+    console.error("Could not record phone turn", err);
+  }
+  // `awaiting` tells the agent whether to wait for a yes/no ("confirm") or an answer ("reply") before anything else.
+  return say(view.speech, { awaiting: view.awaiting });
+}

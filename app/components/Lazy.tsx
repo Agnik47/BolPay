@@ -21,3 +21,4 @@ const panel = () => <div className="mt-5 rounded-lg border border-slate-200 bg-w
 export const LazyAssistantStage = dynamic(() => import("./me/AssistantStage").then((m) => m.AssistantStage), { ssr: false, loading: VoiceLoading });
 export const LazyFundingAgentCard = dynamic(() => import("./merchant/FundingAgentCard").then((m) => m.FundingAgentCard), { ssr: false, loading: panel });
 export const LazyRelayCard = dynamic(() => import("./merchant/RelayCard").then((m) => m.RelayCard), { ssr: false, loading: panel });
+export const LazyBolnaCard = dynamic(() => import("./merchant/BolnaCard").then((m) => m.BolnaCard), { ssr: false, loading: panel });

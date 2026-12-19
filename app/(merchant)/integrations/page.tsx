@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { requireRole } from "@/app/lib/auth/dal";
-import { LazyFundingAgentCard, LazyRelayCard } from "@/app/components/Lazy";
+import { LazyBolnaCard, LazyFundingAgentCard, LazyRelayCard } from "@/app/components/Lazy";
 import { ZohoView } from "@/app/components/merchant/views/ZohoView";
 import { ContentSkeleton } from "@/app/components/Skeleton";
 
@@ -29,6 +29,9 @@ async function AuthedIntegrations() {
       </div>
       <div className="mt-5">
         <LazyRelayCard />
+      </div>
+      <div className="mt-5">
+        <LazyBolnaCard />
       </div>
     </>
   );

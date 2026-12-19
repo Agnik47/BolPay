@@ -380,6 +380,10 @@ No `.env` file or API key is needed. The app opens on the dashboard in **demo mo
 
 To use real services, copy `.env.example` to `.env`, fill in the keys and run the command again. Setting the two Supabase keys turns demo mode off and brings back sign-in. Data is kept in the `bolpay-data` volume; `docker compose down -v` resets it.
 
+### Phone line for workers (optional)
+
+Workers can also ring a Bolna voice agent: their own pay, attendance and emergency advance requests, nothing else. It needs three extra settings and is off without them. Setup, safety notes and the function to paste into Bolna: [docs/BOLNA.md](docs/BOLNA.md).
+
 ### Without Docker
 
 **Requirements:** Node 22.5+, and sandbox credentials for Cashfree, Sarvam AI, Groq and Supabase.
