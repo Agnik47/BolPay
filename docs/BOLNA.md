@@ -72,6 +72,32 @@ curl -s -X POST https://YOUR-SITE/api/bolna/tool -H 'content-type: application/j
 ```
 A real, running call id is required, because the caller is read from Bolna. For local tests `BOLNA_API_URL` can point at a fake Bolna.
 
+## "Call me on my phone" button (BolPay phones the worker)
+The same card has a **Call me on my phone** button (`POST /api/me/bolna-call`). BolPay asks Bolna to phone the number saved on
+the worker's own profile; the worker answers and talks to the agent, exactly like a call they made themselves.
+- The number is read from the worker's profile on the server, never from the browser, and it is only dialled if it is listed in
+  `BOLNA_CALL_ALLOWLIST` (comma separated; `*` allows every worker's own number; empty turns the button off). Keep it to your
+  own test numbers while the demo data has made-up numbers.
+- Bolna dials from the account's default number (the same line Agent Studio's test call uses). Each call uses Bolna minutes.
+- Limits: 3 calls per 10 minutes and 10 per day per worker, and Bolna's own rate limit (429).
+- The new call is noted as this worker's when it is created, so the agent's tool endpoint knows whose call it is.
+
+## Talking to the agent from the worker's page (browser call)
+On `/me`, the Emergency advance card has a **Talk to the BolPay agent** button (`app/components/worker/BolnaCall.tsx`). It uses
+Bolna's Web Call SDK (`@bolna/web-call`), so no phone or phone number is involved.
+
+```
+worker's browser --POST /api/me/bolna-session--> BolPay (worker must be signed in)
+BolPay --POST https://api.bolna.ai/web-call/session (BOLNA_API_KEY, agent id)--> Bolna: a 2-minute, single-use session + run_id
+BolPay notes "run_id belongs to this worker" (app/lib/bolna/web.ts), returns the session to the browser
+browser connects to the agent; the agent calls /api/bolna/tool with execution_id = run_id
+tool route: verifies the call with Bolna as before, then uses the worker noted at step 3 (no phone number needed)
+```
+- The Bolna API key stays on the server. Identity comes from the worker's login, never from the agent's model or the caller.
+- It needs the same three settings as the phone line, and shows only when they are set. `BOLNA_DRY_RUN=true` applies here too.
+- Bolna limits how fast sessions can be created (HTTP 429); the page then asks the worker to try again in a minute.
+- The original typed / recorded request form is still in `AdvanceCard.tsx`, commented out. Remove the comment markers to bring it back.
+
 ## Testing without a phone (browser test call)
 Bolna's browser test calls have no caller phone number, so the line would refuse them. For local testing only, set
 `BOLNA_TEST_CALLER` to a worker's phone number (for example `+91 98450 10101`, Ravi in the demo data) and restart the

@@ -49,3 +49,44 @@ export function callerNumber(e: Execution): string | undefined {
   if (t?.call_type === "inbound") return t.from_number;
   return e.user_number ?? t?.from_number;
 }
+
+/**
+ * Asks Bolna for a short-lived, single-use web call session for our agent. The browser gets this JSON (it holds the
+ * connection details and the call's `run_id`), never the API key.
+ */
+export async function mintWebCallSession(): Promise<Record<string, unknown> & { run_id?: string }> {
+  const key = process.env.BOLNA_API_KEY;
+  const agentId = process.env.BOLNA_AGENT_ID;
+  if (!key || !agentId) throw new BolnaError("Key not set: BOLNA_API_KEY and BOLNA_AGENT_ID are required.", 503);
+  const res = await fetch(`${BASE}/web-call/session`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ agent_id: agentId }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new BolnaError(`Bolna answered ${res.status}`, res.status === 429 ? 429 : 502);
+  return (await res.json()) as Record<string, unknown> & { run_id?: string };
+}
+
+/**
+ * Asks Bolna to phone a number with our agent (POST /call). Bolna dials from the account's default number. Returns the
+ * call's execution id, which is how the call is recognised when the agent later calls our tool endpoint.
+ */
+export async function placeOutboundCall(recipientE164: string): Promise<{ executionId: string }> {
+  const key = process.env.BOLNA_API_KEY;
+  const agentId = process.env.BOLNA_AGENT_ID;
+  if (!key || !agentId) throw new BolnaError("Key not set: BOLNA_API_KEY and BOLNA_AGENT_ID are required.", 503);
+  const res = await fetch(`${BASE}/call`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ agent_id: agentId, recipient_phone_number: recipientE164 }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as { execution_id?: string; message?: string };
+  if (!res.ok || typeof body.execution_id !== "string") {
+    throw new BolnaError(`Bolna answered ${res.status}${body.message ? `: ${String(body.message).slice(0, 120)}` : ""}`, res.status === 429 ? 429 : 502);
+  }
+  return { executionId: body.execution_id };
+}

@@ -1,12 +1,13 @@
 import { connection, NextResponse } from "next/server";
 import { checkSecret } from "@/app/lib/bolna/auth";
-import { findWorkerByPhone, verifiedCaller } from "@/app/lib/bolna/caller";
+import { findWorkerByPhone, verifiedCaller, type VerifiedCaller } from "@/app/lib/bolna/caller";
 import { BolnaError, bolnaConfigured } from "@/app/lib/bolna/client";
 import { bolnaLog, clip, shortId } from "@/app/lib/bolna/log";
 import { rateLimit } from "@/app/lib/server/http";
-import { logAudit, runInWorkspace, saveDb } from "@/app/lib/server/db";
+import { getDb, logAudit, runInWorkspace, saveDb, type Workspace } from "@/app/lib/server/db";
 import { ServiceError } from "@/app/lib/server/service";
 import { handleTurn } from "@/app/lib/voice/session";
+import type { Worker } from "@/app/lib/merchant/types";
 
 const MAX_TEXT = 600;
 
@@ -47,9 +48,9 @@ export async function POST(req: Request) {
   const text = String(body.caller_said ?? "").trim().slice(0, MAX_TEXT);
   if (!text) return say("I didn't catch that. Could you say it again?");
 
-  let key: string;
+  let who: VerifiedCaller;
   try {
-    key = (await verifiedCaller(executionId)).key;
+    who = await verifiedCaller(executionId);
   } catch (err) {
     const status = err instanceof BolnaError ? err.status : 502;
     if (status >= 500) console.error("Bolna call lookup failed", err);
@@ -58,22 +59,36 @@ export async function POST(req: Request) {
   }
 
   try {
-    rateLimit(`bolna:${key}`, 40, 10 * 60_000);
+    rateLimit(`bolna:${who.kind === "phone" ? who.key : who.userId}`, 40, 10 * 60_000);
   } catch (err) {
     bolnaLog(`call ${shortId(executionId)} rate limited`);
     return say("You have asked a lot in a short time. Please try again in a few minutes.", {}, (err as ServiceError).status);
   }
 
-  const match = findWorkerByPhone(key);
-  if (!match.ok) {
-    bolnaLog(`call ${shortId(executionId)} caller ...${key.slice(-4)} -> ${match.reason === "ambiguous" ? "number is on more than one worker" : "no worker has this number"}`);
-    return say(
-      match.reason === "ambiguous"
-        ? "This phone number is saved for more than one person, so I can't tell who you are. Please ask your employer to fix it."
-        : "I don't know this phone number. Please ask your employer to add it to your profile, then call again.",
-    );
+  // A browser call belongs to the worker who started it while signed in; a phone call to the worker whose number it came from.
+  let workspace: Workspace;
+  let worker: Worker;
+  if (who.kind === "web") {
+    const found = runInWorkspace(who.workspace, () => getDb().workers.find((w) => w.id === who.workerId && w.status === "active"));
+    if (!found) {
+      bolnaLog(`call ${shortId(executionId)} web call: worker ${who.workerId} is not active or not found`);
+      return say("I can't find your worker profile right now. Please ask your employer.");
+    }
+    workspace = who.workspace;
+    worker = found;
+  } else {
+    const match = findWorkerByPhone(who.key);
+    if (!match.ok) {
+      bolnaLog(`call ${shortId(executionId)} caller ...${who.key.slice(-4)} -> ${match.reason === "ambiguous" ? "number is on more than one worker" : "no worker has this number"}`);
+      return say(
+        match.reason === "ambiguous"
+          ? "This phone number is saved for more than one person, so I can't tell who you are. Please ask your employer to fix it."
+          : "I don't know this phone number. Please ask your employer to add it to your profile, then call again.",
+      );
+    }
+    workspace = match.workspace;
+    worker = match.worker;
   }
-  const { workspace, worker } = match;
   const userId = `bolna:${workspace}:${worker.id}`;
   const map = conversations();
   const now = Date.now();
@@ -91,7 +106,7 @@ export async function POST(req: Request) {
   );
   map.set(executionId, { sessionId: view.sessionId, at: now });
   const actions = [...new Set(view.steps.map((st) => st.action))].join(", ") || "answer";
-  bolnaLog(`call ${shortId(executionId)} ${worker.name} (${workspace}) said "${clip(text)}" -> ${view.outcome}${view.awaiting ? `, waiting for ${view.awaiting}` : ""}${dryRun ? ", dry run" : ""} | reply: "${clip(view.speech, 110)}"`);
+  bolnaLog(`call ${shortId(executionId)} ${worker.name} (${workspace}${who.kind === "web" ? (who.channel === "call-me" ? ", call-me button" : ", browser call") : ""}) said "${clip(text)}" -> ${view.outcome}${view.awaiting ? `, waiting for ${view.awaiting}` : ""}${dryRun ? ", dry run" : ""} | reply: "${clip(view.speech, 110)}"`);
   // A short record for the owner's Phone line card: what kind of turn and how it ended, not what was said.
   try {
     runInWorkspace(workspace, () => {

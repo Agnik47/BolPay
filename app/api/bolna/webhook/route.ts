@@ -1,6 +1,7 @@
 import { connection, NextResponse } from "next/server";
 import { checkSecret } from "@/app/lib/bolna/auth";
 import { callerKeyOf, findWorkerByPhone } from "@/app/lib/bolna/caller";
+import { boundWebCall } from "@/app/lib/bolna/web";
 import { TERMINAL_STATUSES, type Execution } from "@/app/lib/bolna/client";
 import { getDb, logAudit, runInWorkspace, saveDb } from "@/app/lib/server/db";
 
@@ -27,9 +28,11 @@ export async function POST(req: Request) {
   if (typeof e.id !== "string" || !e.status || !TERMINAL_STATUSES.has(e.status)) return NextResponse.json({ ok: true, logged: false });
   if (process.env.BOLNA_AGENT_ID && e.agent_id !== process.env.BOLNA_AGENT_ID) return NextResponse.json({ ok: true, logged: false });
 
-  const key = callerKeyOf(e);
-  const match = key ? findWorkerByPhone(key) : null;
-  if (!match?.ok) return NextResponse.json({ ok: true, logged: false });
+  // A browser call belongs to the worker who started it; a phone call to the worker whose number it came from.
+  const web = boundWebCall(e.id);
+  const key = web ? null : callerKeyOf(e);
+  const match = web ? { ok: true as const, workspace: web.workspace, worker: getDb(web.workspace).workers.find((w) => w.id === web.workerId) } : key ? findWorkerByPhone(key) : null;
+  if (!match?.ok || !match.worker) return NextResponse.json({ ok: true, logged: false });
 
   const { workspace, worker } = match;
   const logged = runInWorkspace(workspace, () => {

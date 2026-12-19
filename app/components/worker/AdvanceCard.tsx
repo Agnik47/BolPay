@@ -6,6 +6,7 @@ import type { WorkerAdvanceSummary, WorkerAdvanceView } from "@/app/lib/advances
 import { formatDateTime, formatMoney } from "@/app/lib/merchant/format";
 import { AdvanceBadge, CalcTable, Trail } from "../advances/shared";
 import { IconMic, IconSpeaker } from "../icons";
+import { BolnaCall } from "./BolnaCall";
 import { Button, Card, EmptyState, fieldClass, Notice, Stat, Stats } from "../merchant/ui";
 
 interface Overview {
@@ -223,6 +224,11 @@ export function AdvanceCard() {
         )}
         {loadError && <Notice tone="error" className="mb-4">{loadError}</Notice>}
 
+        {/* Bolna: the worker raises the request by talking to the BolPay voice agent. The original way (typing or recording
+            a request, the read-back and the result) is commented out below; remove the comment markers to bring it back. */}
+        <BolnaCall onCallEnded={() => void refresh()} />
+
+        {/* ---- original request form, commented out ----
         {outcome ? (
           <div className="space-y-3">
             <Notice tone={outcome.advance.status === "ineligible" || outcome.advance.status === "rejected" ? "warn" : "success"}>
@@ -285,6 +291,7 @@ export function AdvanceCard() {
             </div>
           </div>
         )}
+        ---- end of original request form ---- */}
         {answer && <Notice tone="info" className="mt-3">{answer}</Notice>}
         {notice && <Notice tone="warn" className="mt-3">{notice}</Notice>}
       </Card>

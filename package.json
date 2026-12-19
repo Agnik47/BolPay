@@ -11,6 +11,7 @@
     "test:advances": "node scripts/advance-check.mjs && node --experimental-transform-types --import ./scripts/register-ts.mjs scripts/advance-flow-check.mjs"
   },
   "dependencies": {
+    "@bolna/web-call": "^3.2.0",
     "@elevenlabs/elevenlabs-js": "^2.80.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@supabase/ssr": "0.12.7",

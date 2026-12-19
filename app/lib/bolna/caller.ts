@@ -2,6 +2,7 @@ import "server-only";
 import type { Worker } from "@/app/lib/merchant/types";
 import { getDb, listWorkspaces, type Workspace } from "@/app/lib/server/db";
 import { BolnaError, callerNumber, getExecution, TERMINAL_STATUSES, type Execution } from "./client";
+import { boundWebCall } from "./web";
 
 /**
  * Compares phone numbers by their last 10 digits, so "+91 98450 10101", "098450 10101" and "9845010101" match.
@@ -46,27 +47,42 @@ export function findWorkerByPhone(key: string): WorkerMatch {
 
 const MAX_CALL_AGE_MS = 3 * 60 * 60_000;
 const VERIFIED_FOR_MS = 20 * 60_000;
-const verified = () => ((globalThis as unknown as { __bolnaCalls?: Map<string, { key: string; at: number }> }).__bolnaCalls ??= new Map());
+
+/** Who is on a call: a phone number from Bolna's record, or a worker who started the call from their signed-in page (in the browser, or by asking BolPay to phone them). */
+export type VerifiedCaller =
+  | { kind: "phone"; key: string }
+  | { kind: "web"; workspace: Workspace; workerId: string; name: string; userId: string; channel: "browser" | "call-me" };
+
+const verified = () => ((globalThis as unknown as { __bolnaCalls?: Map<string, { who: VerifiedCaller; at: number }> }).__bolnaCalls ??= new Map());
 
 /**
  * Who is really on this call. The call id comes from the agent's model, and the model can be talked into saying
- * anything, so the phone number is never taken from the request: it is read from Bolna's own record of the call.
- * The call must belong to our agent and still be running.
+ * anything, so identity is never taken from the request: a phone number is read from Bolna's own record of the call,
+ * and a browser call counts as a worker's only if that worker's signed-in request created it (see ./web.ts).
+ * Either way the call must belong to our agent and still be running.
  */
-export async function verifiedCaller(executionId: string): Promise<{ key: string }> {
+export async function verifiedCaller(executionId: string): Promise<VerifiedCaller> {
   const cache = verified();
   const now = Date.now();
   for (const [id, v] of cache) if (now - v.at > VERIFIED_FOR_MS) cache.delete(id);
   const hit = cache.get(executionId);
-  if (hit) return { key: hit.key };
+  if (hit) return hit.who;
 
   const e = await getExecution(executionId);
   if (e.agent_id !== process.env.BOLNA_AGENT_ID) throw new BolnaError("Call belongs to another agent", 403);
   if (e.status && TERMINAL_STATUSES.has(e.status)) throw new BolnaError("Call has ended", 403);
   const started = e.created_at ? Date.parse(e.created_at) : NaN;
   if (Number.isFinite(started) && now - started > MAX_CALL_AGE_MS) throw new BolnaError("Call is too old", 403);
-  const key = callerKeyOf(e);
-  if (!key) throw new BolnaError("Caller number is hidden", 403);
-  cache.set(executionId, { key, at: now });
-  return { key };
+
+  const web = boundWebCall(executionId);
+  let who: VerifiedCaller;
+  if (web) {
+    who = { kind: "web", ...web };
+  } else {
+    const key = callerKeyOf(e);
+    if (!key) throw new BolnaError("Caller number is hidden", 403);
+    who = { kind: "phone", key };
+  }
+  cache.set(executionId, { who, at: now });
+  return who;
 }
